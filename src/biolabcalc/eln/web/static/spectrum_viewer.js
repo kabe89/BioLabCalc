@@ -49,6 +49,8 @@ export class SpectrumViewer {
       baselineSubtract: true,
       baselineWavelength: 340,
       pathLengthMm: 1.0, // NanoDrop 1 mm standard path
+      apiClient: null,
+      loadDemo: false,
       onSampleSelect: null,
       onPurityEvaluated: null
     }, options);
@@ -60,16 +62,54 @@ export class SpectrumViewer {
 
     // Multi-sample Collection
     this.samples = [];
-    this.activeSampleId = 'ND-2026-0881';
+    this.activeSampleId = null;
 
     // Interactive Hover Point
     this.hoverPoint = null;
 
-    // Load Default T7 RNAP Purification Spectra
-    this._loadDefaultSamples();
+    if (this.options.loadDemo) {
+      this.loadDemoData();
+    }
     this._bindEvents();
     this.resize();
     this.render();
+  }
+
+  loadDemoData() {
+    this._loadDefaultSamples();
+    if (!this.activeSampleId && this.samples.length > 0) {
+      this.activeSampleId = this.samples[0].id;
+    }
+    this.render();
+  }
+
+  async hydrateFromBackend() {
+    if (!this.options.apiClient) return null;
+    const resp = await this.options.apiClient.listNanodrop();
+    const records = Array.isArray(resp) ? resp : (resp && Array.isArray(resp.records) ? resp.records : []);
+    const colors = ['#2563eb', '#10b981', '#f59e0b', '#7c3aed', '#0891b2'];
+    this.samples = records.map((rec, idx) => ({
+      id: rec.record_id || rec.id || `ND-${idx + 1}`,
+      sampleName: rec.sample_name || rec.name || 'NanoDrop Sample',
+      sampleType: rec.sample_type || 'protein',
+      extinctionCoeff: rec.extinction_coeff || 1.40,
+      pathLengthMm: rec.path_length_mm || 1.0,
+      dilutionFactor: rec.dilution_factor || 1.0,
+      color: colors[idx % colors.length],
+      points: Array.isArray(rec.points) && rec.points.length > 0
+        ? rec.points
+        : this._generateProteinCurve(rec.a280 || rec.absorbance_280 || 1.0, rec.a340 || 0.01)
+    }));
+    this.activeSampleId = this.samples.length > 0 ? this.samples[0].id : null;
+    this.render();
+    return records;
+  }
+
+  async recordSample(samplePayload) {
+    if (!this.options.apiClient) return null;
+    const created = await this.options.apiClient.recordNanodrop(samplePayload);
+    await this.hydrateFromBackend();
+    return created;
   }
 
   /**

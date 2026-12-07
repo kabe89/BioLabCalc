@@ -184,8 +184,8 @@ def generate_updated_readme(
     text = re.sub(test_block_pattern, new_test_block, text)
 
     # 7. Update Test sentence: All <N> automated test items execute cleanly...
-    test_sentence_pattern = r"All \d+ automated test items execute cleanly across Python 3\.8, 3\.9, 3\.10, 3\.11, and 3\.12 with 100% mathematical accuracy\."
-    new_test_sentence = f"All {test_count} automated test items execute cleanly across Python 3.8, 3.9, 3.10, 3.11, and 3.12 with 100% mathematical accuracy."
+    test_sentence_pattern = r"All \d+ automated test items execute cleanly across Python 3\.8(?:[–\-]3\.15|, 3\.9, 3\.10, 3\.11, and 3\.12) with 100% mathematical accuracy\."
+    new_test_sentence = f"All {test_count} automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy."
     text = re.sub(test_sentence_pattern, new_test_sentence, text)
 
     # 8. Update BibTeX citation version: version = {X.Y.Z}

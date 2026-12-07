@@ -7,15 +7,36 @@ progress report generation, multi-modal metric aggregation, and HTML/MD/CSV expo
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import functools
+import os
+from typing import Any, Callable, Dict, List, Optional
 
 from ...services.progress_report_service import get_progress_report_service
-from ..auth import UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service
 from ..router import Router
 
 router = Router(prefix="/api/v1")
 report_service = get_progress_report_service()
 auth_service = get_auth_service()
+
+
+def _require_http_permission(permission: str) -> Callable:
+    checker = auth_service.require_permission(permission)
+
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if (
+                kwargs.get("current_user") is not None
+                or any(isinstance(a, UserSession) for a in args)
+                or os.environ.get("BIOLABCALC_STRICT_AUTH") == "1"
+            ):
+                return checker(func)(*args, **kwargs)
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 @router.get("/logs")
@@ -31,6 +52,7 @@ def list_logs(
 
 
 @router.post("/logs")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def create_log(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Create a new custom structured log entry."""
     user = current_user.username if current_user else payload.get("author", "active_researcher")
@@ -57,6 +79,7 @@ def get_log(log_id: str, current_user: Optional[UserSession] = None) -> Dict[str
 
 
 @router.delete("/logs/{log_id}")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def delete_log(log_id: str, current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Delete a custom log entry."""
     success = report_service.delete_log_entry(log_id)
@@ -71,6 +94,7 @@ def list_progress_reports(current_user: Optional[UserSession] = None) -> Dict[st
 
 
 @router.post("/reports/progress")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def generate_progress_report(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Generate periodic progress report by aggregating lab activities across date range."""
     user = current_user.username if current_user else payload.get("author", "active_researcher")

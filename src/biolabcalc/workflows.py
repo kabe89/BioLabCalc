@@ -28,6 +28,27 @@ from .molecular_weight import calculate_rna_mw, calculate_dna_mw
 from .transcription import calculate_ivt_yield, optimize_transcription_time
 from .buffers import calculate_hepes_ivt_buffer
 from .precipitation import calculate_precipitation
+from .dose_response import (
+    DoseResponseFitResult,
+    ELISAInterpolationResult,
+    fit_4pl,
+    fit_5pl,
+    interpolate_elisa,
+)
+from .stats_qc import AssayQCResult, calculate_assay_qc
+from .ngs_prep import (
+    AdapterLigationResult,
+    LibraryMolarityResult,
+    MultiplexPoolResult,
+    SPRICleanupResult,
+    calculate_library_molarity,
+    plan_adapter_ligation,
+    plan_multiplex_pool,
+    plan_spri_cleanup,
+)
+from .proteomics import ProteomicsDigestResult, digest_protein_sequence
+from .densitometry import WesternBlotResult, normalize_western_blot
+from .western_blot import plan_western_blot
 
 
 @dataclass(frozen=True)
@@ -294,5 +315,160 @@ def ivt_workflow(
         incubation_time=time_res,
         precipitation_recipe=precip,
         hepes_buffer=hepes_buf,
+        report=rep,
+    )
+
+
+@dataclass(frozen=True)
+class ELISAAssayWorkflowResult:
+    """Consolidated outcome of a quantitative ELISA workflow (fit, unknowns, QC, report)."""
+
+    standard_fit: DoseResponseFitResult
+    interpolated_samples: tuple
+    assay_qc: Optional[AssayQCResult]
+    report: LabReport
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "interpolated_samples", tuple(self.interpolated_samples))
+
+
+@dataclass(frozen=True)
+class NGSLibraryWorkflowResult:
+    """Consolidated outcome of an end-to-end NGS library prep & pooling workflow."""
+
+    ligation_plan: AdapterLigationResult
+    spri_cleanup: SPRICleanupResult
+    molarity_result: LibraryMolarityResult
+    multiplex_pool: MultiplexPoolResult
+    report: LabReport
+
+
+@dataclass(frozen=True)
+class ExpressionWesternWorkflowResult:
+    """Consolidated outcome of recombinant expression through Western blot normalization."""
+
+    growth_plan: Any
+    protease_digest: ProteomicsDigestResult
+    blot_plan: Any
+    western_normalization: WesternBlotResult
+    report: LabReport
+
+
+def elisa_assay_workflow(
+    standard_concs: Sequence[float],
+    standard_signals: Sequence[float],
+    unknown_signals: Sequence[float],
+    dilution_factors: Optional[Sequence[float]] = None,
+    positive_controls: Optional[Sequence[float]] = None,
+    negative_controls: Optional[Sequence[float]] = None,
+    use_5pl: bool = False,
+    report: Optional[LabReport] = None,
+    sample_id: str = "ELISA-Plate-1",
+) -> ELISAAssayWorkflowResult:
+    """Chain 4PL/5PL ELISA standard calibration, unknown interpolation, and Z'-factor QC."""
+    rep = report if report is not None else LabReport(title=f"ELISA Workflow Report - {sample_id}")
+    fit = fit_5pl(standard_concs, standard_signals) if use_5pl else fit_4pl(standard_concs, standard_signals)
+    rep.add_record(sample_id, "Standard Curve EC50", fit.ic50_or_ec50, "conc", notes=f"{fit.model} R2={fit.r_squared:.4f}")
+    rep.add_record(sample_id, "Standard Curve R2", fit.r_squared, "ratio", notes=fit.model)
+
+    dils = list(dilution_factors) if dilution_factors is not None else [1.0] * len(unknown_signals)
+    if len(dils) != len(unknown_signals):
+        raise ValueError("dilution_factors and unknown_signals must have equal length.")
+
+    interp: List[ELISAInterpolationResult] = []
+    for idx, (sig, dil) in enumerate(zip(unknown_signals, dils)):
+        r = interpolate_elisa(fit, sig, dilution_factor=dil)
+        if r.final_concentration is not None:
+            rep.add_record(f"{sample_id}-Unk{idx + 1}", "ELISA Interpolated Conc", r.final_concentration, "conc", notes=r.status_flag)
+        interp.append(r)
+
+    qc: Optional[AssayQCResult] = None
+    if positive_controls is not None and negative_controls is not None:
+        qc = calculate_assay_qc(positive_controls, negative_controls)
+        rep.add_record(sample_id, "Assay Z-prime", qc.z_prime, "score", status="PASS" if qc.z_prime >= 0.5 else "FLAG", notes=qc.quality_tier)
+
+    rep.conclusions.append(
+        f"ELISA workflow ({fit.model}, R2={fit.r_squared:.4f}) interpolated {len(interp)} sample(s)."
+    )
+    return ELISAAssayWorkflowResult(
+        standard_fit=fit,
+        interpolated_samples=tuple(interp),
+        assay_qc=qc,
+        report=rep,
+    )
+
+
+def ngs_library_workflow(
+    input_dna_ng: float = 200.0,
+    avg_insert_bp: float = 350.0,
+    ligation_sample_vol_ul: float = 50.0,
+    eluted_conc_ng_ul: float = 12.5,
+    library_name: str = "Lib_1",
+    i7_index: str = "ATCACGAT",
+    target_pool_nm: float = 4.0,
+    companion_libraries: Optional[Sequence[Dict[str, Any]]] = None,
+    report: Optional[LabReport] = None,
+) -> NGSLibraryWorkflowResult:
+    """Chain NGS adapter ligation, double-sided SPRI cleanup, molarity, and multiplex pooling."""
+    rep = report if report is not None else LabReport(title=f"NGS Workflow Report - {library_name}")
+    lig = plan_adapter_ligation(input_dna_ng, avg_insert_bp)
+    spri = plan_spri_cleanup(ligation_sample_vol_ul, mode="double", ratio_low=0.55, ratio_high=0.80)
+    mol = calculate_library_molarity(eluted_conc_ng_ul, avg_insert_bp + 120.0, target_loading_nm=target_pool_nm)
+    pool_libs = [{"name": library_name, "molarity_nm": mol.molarity_nm, "i7_index": i7_index}]
+    if companion_libraries:
+        pool_libs.extend(companion_libraries)
+    pool = plan_multiplex_pool(pool_libs, target_pool_nm=target_pool_nm)
+
+    rep.add_record(library_name, "Adapter Volume", lig.adapter_volume_ul, "uL", notes="Adapter Ligation")
+    rep.add_record(library_name, "SPRI 1st Beads", spri.first_bead_ul, "uL", notes="Double-Sided SPRI")
+    rep.add_record(library_name, "Library Molarity", mol.molarity_nm, "nM", notes="Qubit -> nM")
+    rep.add_record(library_name, "Multiplex Collisions", float(len(pool.collisions)), "count", status="PASS" if not pool.collisions else "FAIL")
+
+    rep.conclusions.append(
+        f"NGS workflow for {library_name}: {mol.molarity_nm:.2f} nM library pooled with {len(pool.entries)} entries."
+    )
+    return NGSLibraryWorkflowResult(
+        ligation_plan=lig,
+        spri_cleanup=spri,
+        molarity_result=mol,
+        multiplex_pool=pool,
+        report=rep,
+    )
+
+
+def expression_to_western_workflow(
+    protein_sequence: str,
+    control_target_iods: Sequence[float],
+    control_housekeeping_iods: Sequence[float],
+    treatment_target_iods: Sequence[float],
+    treatment_housekeeping_iods: Sequence[float],
+    target_kda: float = 55.0,
+    sample_id: str = "Expr-WB-1",
+    report: Optional[LabReport] = None,
+) -> ExpressionWesternWorkflowResult:
+    """Chain bacterial induction schedule, trypsin peptide check, blot planning, and Western normalization."""
+    rep = report if report is not None else LabReport(title=f"Expression-to-Western Report - {sample_id}")
+    growth = calculate_ecoli_growth(initial_od600=0.05, target_od600=0.6)
+    digest = digest_protein_sequence(protein_sequence, protease="trypsin", max_missed_cleavages=1)
+    blot = plan_western_blot(target_protein_name=sample_id, target_mw_kda=target_kda)
+    wb_norm = normalize_western_blot(
+        control_target_iods,
+        control_housekeeping_iods,
+        treatment_target_iods,
+        treatment_housekeeping_iods,
+    )
+    auto_record(growth, report=rep, sample_id=sample_id, notes="E. coli Growth")
+    rep.add_record(sample_id, "Trypsin Peptides", float(len(digest.peptides)), "count", notes=digest.protease)
+    rep.add_record(sample_id, "Target Band MW", float(target_kda), "kDa", notes="Western Blot Plan")
+    rep.add_record(sample_id, "Western Normalized Fold Change", wb_norm.fold_change, "fold", notes="Housekeeping-normalized")
+
+    rep.conclusions.append(
+        f"Expression-to-Western workflow for {sample_id}: fold change = {wb_norm.fold_change:.3f}x."
+    )
+    return ExpressionWesternWorkflowResult(
+        growth_plan=growth,
+        protease_digest=digest,
+        blot_plan=blot,
+        western_normalization=wb_norm,
         report=rep,
     )

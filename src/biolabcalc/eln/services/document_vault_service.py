@@ -21,9 +21,11 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 try:
     from biolabcalc.eln.storage.blob_store import BlobMetadata, BlobStore
+    from biolabcalc.eln.storage.sqlite_store import SQLiteStore, get_sqlite_store
     from biolabcalc.eln.services.audit_service import get_audit_service
 except ImportError:
     from ..storage.blob_store import BlobMetadata, BlobStore
+    from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
     from .audit_service import get_audit_service
 
 # Standard regulatory and laboratory documentation categories
@@ -152,6 +154,7 @@ class DocumentVaultService:
         self,
         blob_store: Optional[BlobStore] = None,
         base_dir: Optional[Union[str, Path]] = None,
+        store: Optional[SQLiteStore] = None,
     ) -> None:
         """
         Initialize the Document Vault Service.
@@ -160,6 +163,7 @@ class DocumentVaultService:
             blob_store (Optional[BlobStore]): Custom or injected CAS BlobStore instance.
             base_dir (Optional[Union[str, Path]]): Base filesystem directory for local CAS storage
                 when default BlobStore is instantiated.
+            store (Optional[SQLiteStore]): SQLite persistence store.
         """
         self._lock = threading.RLock()
         self._catalog: Dict[str, DocumentRecord] = {}
@@ -173,6 +177,65 @@ class DocumentVaultService:
                 self._blob_store = BlobStore()
 
         self._audit_service = get_audit_service()
+        if store is not None:
+            self._explicit_store = True
+            self._owns_store = False
+            self._store = store
+        elif base_dir is not None:
+            self._explicit_store = True
+            self._owns_store = True
+            self._store = SQLiteStore(Path(base_dir) / "eln_lims.db")
+        elif blob_store is not None:
+            self._explicit_store = True
+            self._owns_store = False
+            self._store = SQLiteStore(":memory:")
+        else:
+            self._explicit_store = False
+            self._owns_store = False
+            self._store = get_sqlite_store()
+        self._reload_from_store()
+
+    def close(self) -> None:
+        if getattr(self, "_owns_store", False) and self._store is not None:
+            self._store.close()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._reload_from_store()
+        return self._store
+
+    def _reload_from_store(self) -> None:
+        self._catalog.clear()
+        try:
+            for item in self._store.list_entities("document_vault_record"):
+                rec = DocumentRecord.from_dict(item)
+                self._catalog[rec.id] = rec
+        except Exception:
+            pass
+        finally:
+            if getattr(self, "_owns_store", False) and self._store is not None:
+                self._store.close()
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            return {"documents": [doc.to_dict() for doc in self._catalog.values()]}
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            try:
+                for item in state.get("documents", []):
+                    rec = DocumentRecord.from_dict(item)
+                    self._catalog[rec.id] = rec
+                    store.put_entity("document_vault_record", rec.id, rec.to_dict())
+            finally:
+                if getattr(self, "_owns_store", False):
+                    store.close()
 
     @property
     def blob_store(self) -> BlobStore:
@@ -214,6 +277,7 @@ class DocumentVaultService:
             DocumentRecord: Registered catalog document record.
         """
         with self._lock:
+            store = self._sync_store()
             # Resolve binary payload and filename
             data_bytes: bytes
             resolved_filename = filename
@@ -283,6 +347,11 @@ class DocumentVaultService:
             )
 
             self._catalog[doc_id] = record
+            try:
+                store.put_entity("document_vault_record", doc_id, record.to_dict())
+            finally:
+                if getattr(self, "_owns_store", False):
+                    store.close()
 
             # Record tamper-evident audit event
             self._audit_service.record_event(
@@ -318,6 +387,7 @@ class DocumentVaultService:
             Optional[DocumentRecord]: Document record or None if absent.
         """
         with self._lock:
+            self._sync_store()
             return self._catalog.get(doc_id)
 
     def get_document_bytes(self, doc_id: str) -> bytes:
@@ -335,6 +405,7 @@ class DocumentVaultService:
             FileNotFoundError: If underlying blob is missing.
         """
         with self._lock:
+            self._sync_store()
             doc = self._catalog.get(doc_id)
             if not doc:
                 raise KeyError(f"Document with ID '{doc_id}' not found in vault catalog.")
@@ -353,6 +424,7 @@ class DocumentVaultService:
             str: Path or URI of the blob.
         """
         with self._lock:
+            self._sync_store()
             doc = self._catalog.get(doc_id)
             if not doc:
                 raise KeyError(f"Document with ID '{doc_id}' not found in vault catalog.")
@@ -371,9 +443,15 @@ class DocumentVaultService:
             bool: True if document existed and was deleted; False otherwise.
         """
         with self._lock:
+            store = self._sync_store()
             doc = self._catalog.pop(doc_id, None)
             if not doc:
                 return False
+            try:
+                store.delete_entity("document_vault_record", doc_id)
+            finally:
+                if getattr(self, "_owns_store", False):
+                    store.close()
 
             prev_state = doc.to_dict()
 
@@ -409,6 +487,7 @@ class DocumentVaultService:
             List[DocumentRecord]: Matching document records.
         """
         with self._lock:
+            self._sync_store()
             docs = list(self._catalog.values())
 
             if category:
@@ -449,6 +528,7 @@ class DocumentVaultService:
             List[DocumentRecord]: Matching document records sorted by creation timestamp descending.
         """
         with self._lock:
+            self._sync_store()
             candidates = list(self._catalog.values())
 
             # 1. Filter by category
@@ -578,17 +658,25 @@ class DocumentVaultService:
             elif isinstance(parsed_data, list):
                 doc_items = parsed_data
 
-            if not merge:
-                self._catalog.clear()
+            store = self._sync_store()
+            try:
+                if not merge:
+                    for did in list(self._catalog.keys()):
+                        store.delete_entity("document_vault_record", did)
+                    self._catalog.clear()
 
-            imported_count = 0
-            for item in doc_items:
-                try:
-                    record = DocumentRecord.from_dict(item)
-                    self._catalog[record.id] = record
-                    imported_count += 1
-                except Exception:
-                    continue
+                imported_count = 0
+                for item in doc_items:
+                    try:
+                        record = DocumentRecord.from_dict(item)
+                        self._catalog[record.id] = record
+                        store.put_entity("document_vault_record", record.id, record.to_dict())
+                        imported_count += 1
+                    except Exception:
+                        continue
+            finally:
+                if getattr(self, "_owns_store", False):
+                    store.close()
 
             self._audit_service.record_event(
                 entity_type="document_manifest",
@@ -639,7 +727,17 @@ class DocumentVaultService:
         Reset internal catalog state. For unit testing harness use only.
         """
         with self._lock:
-            self._catalog.clear()
+            store = self._sync_store()
+            try:
+                for did in list(self._catalog.keys()):
+                    try:
+                        store.delete_entity("document_vault_record", did)
+                    except Exception:
+                        pass
+                self._catalog.clear()
+            finally:
+                if getattr(self, "_owns_store", False):
+                    store.close()
 
 
 _global_document_vault_service = DocumentVaultService()

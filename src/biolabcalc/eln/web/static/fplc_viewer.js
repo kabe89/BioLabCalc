@@ -55,6 +55,8 @@ export class FPLCViewer {
       extinctionCoefficient: 1.40, // Abs 0.1% (1 mg/mL) at 280 nm for T7 RNAP ~140,000 M-1 cm-1 / MW ~99kDa -> 1.40 mL/(mg*cm)
       pathLengthCm: 0.2, // ÄKTA 2 mm flow cell
       flowRateMlMin: 1.0,
+      apiClient: null,
+      loadDemo: false,
       onPoolSelected: null,
       onSelectionChange: null
     }, options);
@@ -85,11 +87,46 @@ export class FPLCViewer {
     // Interactive Hover & Crosshair
     this.hoverPoint = null;
 
-    // Generate Default Synthetic High-Resolution ÄKTA Run (T7 RNAP His6 Ni-NTA)
-    this._generateDefaultData();
+    if (this.options.loadDemo) {
+      this.loadDemoData();
+    }
     this._bindEvents();
     this.resize();
     this.render();
+  }
+
+  loadDemoData() {
+    this._generateDefaultData();
+    this.render();
+  }
+
+  async hydrateFromBackend(poolId) {
+    return this.hydrateFromPool(poolId);
+  }
+
+  async hydrateFromPool(poolId) {
+    if (!this.options.apiClient || !poolId) return null;
+    const pool = await this.options.apiClient.getPool(poolId);
+    if (pool && Array.isArray(pool.fractions)) {
+      this.selectedFractionIds = new Set(pool.fractions.map(String));
+      this.render();
+      this._emitSelectionChange();
+    }
+    return pool;
+  }
+
+  async integratePeaksBackend(payload = null) {
+    if (!this.options.apiClient) return null;
+    const req = payload || {
+      volumes_ml: this.data.volumes,
+      uv280_mau: this.data.uv280
+    };
+    const res = await this.options.apiClient.integrateFplc(req);
+    if (res && Array.isArray(res.peaks)) {
+      this.peaks = res.peaks;
+      this.render();
+    }
+    return res;
   }
 
   /**
@@ -829,6 +866,20 @@ export class FPLCViewer {
 
     if (typeof this.options.onPoolSelected === 'function') {
       this.options.onPoolSelected(poolEntity);
+    }
+
+    if (this.options.apiClient) {
+      Promise.resolve(
+        this.options.apiClient.poolFractions({
+          pool_name: poolName,
+          fraction_ids: stats.fractionIds,
+          total_volume_ml: stats.totalVolumeMl,
+          estimated_conc_mg_ml: stats.estimatedConcMgMl,
+          total_yield_mg: stats.totalYieldMg
+        })
+      ).catch((err) => {
+        console.warn('[FPLCViewer] Failed to persist fraction pool:', err);
+      });
     }
 
     return poolEntity;

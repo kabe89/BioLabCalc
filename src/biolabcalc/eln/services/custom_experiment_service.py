@@ -23,6 +23,7 @@ from ..schema.custom_experiments import (
     SectionDefinition,
     get_prebuilt_templates,
 )
+from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
 
 
 class SafeASTFormulaEvaluator:
@@ -238,11 +239,57 @@ class CustomExperimentService:
     formula evaluation, and entry persistence.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, store: Optional[SQLiteStore] = None) -> None:
         self._lock = threading.Lock()
         self._templates: Dict[str, CustomExperimentTemplate] = {}
         self._entries: Dict[str, CustomExperimentEntry] = {}
+        self._explicit_store = store is not None
+        self._store = store or get_sqlite_store()
+        self._reload_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._reload_from_store()
+        return self._store
+
+    def _reload_from_store(self) -> None:
+        self._templates.clear()
+        self._entries.clear()
         self._load_prebuilt_templates()
+        try:
+            for t_data in self._store.list_entities("custom_experiment_template"):
+                tpl = CustomExperimentTemplate.from_dict(t_data)
+                self._templates[tpl.id] = tpl
+            for e_data in self._store.list_entities("custom_experiment_entry"):
+                ent = CustomExperimentEntry.from_dict(e_data)
+                self._entries[ent.id] = ent
+        except Exception:
+            pass
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            prebuilt_ids = {t.id for t in get_prebuilt_templates()}
+            return {
+                "templates": [t.to_dict() for tid, t in self._templates.items() if tid not in prebuilt_ids],
+                "entries": [e.to_dict() for e in self._entries.values()],
+            }
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for t_data in state.get("templates", []):
+                tpl = CustomExperimentTemplate.from_dict(t_data)
+                self._templates[tpl.id] = tpl
+                store.put_entity("custom_experiment_template", tpl.id, tpl.to_dict())
+            for e_data in state.get("entries", []):
+                ent = CustomExperimentEntry.from_dict(e_data)
+                self._entries[ent.id] = ent
+                store.put_entity("custom_experiment_entry", ent.id, ent.to_dict())
 
     def _load_prebuilt_templates(self) -> None:
         """Initialize the in-memory registry with standard pre-built templates."""
@@ -283,7 +330,9 @@ class CustomExperimentService:
             tpl.id = f"tpl_custom_{uuid.uuid4().hex[:8]}"
 
         with self._lock:
+            store = self._sync_store()
             self._templates[tpl.id] = tpl
+            store.put_entity("custom_experiment_template", tpl.id, tpl.to_dict())
             return tpl
 
     def get_template(self, template_id: str) -> Optional[CustomExperimentTemplate]:
@@ -291,6 +340,7 @@ class CustomExperimentService:
         Retrieve a template by unique identifier.
         """
         with self._lock:
+            self._sync_store()
             return self._templates.get(template_id)
 
     def list_templates(self, category: Optional[str] = None) -> List[CustomExperimentTemplate]:
@@ -298,6 +348,7 @@ class CustomExperimentService:
         List all registered templates, optionally filtered by category.
         """
         with self._lock:
+            self._sync_store()
             templates = list(self._templates.values())
             if category:
                 cat_lower = category.strip().lower()
@@ -477,7 +528,9 @@ class CustomExperimentService:
         )
 
         with self._lock:
+            store = self._sync_store()
             self._entries[entry.id] = entry
+            store.put_entity("custom_experiment_entry", entry.id, entry.to_dict())
             return entry
 
     def get_entry(self, entry_id: str) -> Optional[CustomExperimentEntry]:
@@ -485,6 +538,7 @@ class CustomExperimentService:
         Retrieve an experiment entry by its unique ID.
         """
         with self._lock:
+            self._sync_store()
             return self._entries.get(entry_id)
 
     def list_entries(
@@ -496,6 +550,7 @@ class CustomExperimentService:
         List all saved experiment entries, with optional filtering.
         """
         with self._lock:
+            self._sync_store()
             entries = list(self._entries.values())
             if campaign_id:
                 entries = [e for e in entries if e.campaign_id == campaign_id]
@@ -546,6 +601,17 @@ class CustomExperimentService:
         Reset internal template and entry registries for unit tests.
         """
         with self._lock:
+            store = self._sync_store()
+            for tid in list(self._templates.keys()):
+                try:
+                    store.delete_entity("custom_experiment_template", tid)
+                except Exception:
+                    pass
+            for eid in list(self._entries.keys()):
+                try:
+                    store.delete_entity("custom_experiment_entry", eid)
+                except Exception:
+                    pass
             self._templates.clear()
             self._entries.clear()
             self._load_prebuilt_templates()

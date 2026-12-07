@@ -40,3 +40,10 @@ If documentation files were touched or if `scripts/update_ai_docs.py` is present
 ```bash
 python scripts/update_ai_docs.py --check
 ```
+
+### Local Multi-Python Matrix & Windows Conda AST Gate (When Present Locally)
+When working on Windows/local dev machines with the git-ignored Conda matrix tooling (see `.ai_docs/TESTING_AND_ENVIRONMENT_PLAYBOOK.md`), also run both checks across Python `3.8`–`3.15` (`biolabcalc-py38`..`biolabcalc-py315`) in parallel:
+```bash
+python scripts/windows_ast.py --require-conda-envs
+python scripts/test_python_matrix.py --conda-only --require-all
+```

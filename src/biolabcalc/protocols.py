@@ -1200,6 +1200,157 @@ PROTOCOL_CATALOG: Dict[str, LabProtocol] = {
             "Taylor, S. C., & Posch, A. (2014). The design of a quantitative western blot experiment. Bio-Rad Laboratories White Paper, Bulletin 6570."
         ]
     ),
+    "sandwich_elisa": LabProtocol(
+        protocol_id="sandwich_elisa",
+        title="Quantitative Sandwich ELISA & 4PL/5PL Calibration",
+        category="Immunoassays & Bioassay QC",
+        summary="96-well sandwich ELISA protocol with 8-point serial standard curve, TMB substrate development, and 4PL/5PL inverse concentration interpolation.",
+        estimated_time="4.5 hours",
+        skill_level="Intermediate",
+        safety_notes=[
+            "1 M H2SO4 Stop Solution is corrosive; wear lab coat, nitrile gloves, and eye protection.",
+            "Handle clinical or mammalian serum samples at BSL-2 containment."
+        ],
+        reagents=[
+            ProtocolReagent("Capture Antibody", "2.0 ug/mL in PBS", "10.0 mL per plate", "Coat 100 uL/well overnight at 4 C"),
+            ProtocolReagent("Blocking Buffer (1% BSA in PBST)", "1% w/v BSA", "30.0 mL per plate", "200 uL/well for 1 h at RT"),
+            ProtocolReagent("HRP Detection Antibody + Streptavidin-HRP", "1X working dilution", "11.0 mL per plate", "100 uL/well"),
+            ProtocolReagent("TMB Substrate & 1 M H2SO4 Stop", "1X TMB / 1 M acid", "11.0 mL each", "Read at 450 nm within 15 min"),
+        ],
+        materials_equipment=[
+            "High-binding clear polystyrene 96-well ELISA microplate",
+            "Multichannel micropipettes (50-200 uL) and plate washer",
+            "Absorbance microplate reader (450 nm / 570 nm reference)",
+        ],
+        steps=[
+            ProtocolStep(1, "Capture Coating & Block", "Coat 96-well plate with 100 uL/well capture antibody overnight at 4 C, wash 3x PBST, and block 1 h at RT with 200 uL BSA/PBST."),
+            ProtocolStep(2, "Standards & Samples", "Add 100 uL/well serial 8-point standard curve and diluted unknown samples in duplicate; incubate 2 h at RT."),
+            ProtocolStep(3, "Detection & TMB Readout", "Wash 4x PBST, add detection-HRP conjugate 1 h, wash 5x, develop with 100 uL TMB for 15 min, quench with 100 uL 1 M H2SO4, and fit with fit_4pl/fit_5pl."),
+        ],
+        troubleshooting=[
+            TroubleshootingItem("High background OD across blank wells", "Incomplete washing or insufficient BSA blocking", "Increase wash cycles to 5x PBST and blot dry between washes."),
+        ],
+        references=["Engvall, E., & Perlmann, P. (1971). Enzyme-linked immunosorbent assay (ELISA). Immunochemistry, 8(9), 871-874."]
+    ),
+    "qpcr_sybr_miqe": LabProtocol(
+        protocol_id="qpcr_sybr_miqe",
+        title="MIQE-Compliant SYBR Green RT-qPCR Setup & Melt QC",
+        category="Nucleic Acids & Gene Expression",
+        summary="Triplicate 20 uL SYBR Green qPCR reaction master mix setup with multi-reference normalization, NTC controls, and high-resolution melt curve verification.",
+        estimated_time="2 hours",
+        skill_level="Intermediate",
+        safety_notes=[
+            "Intercalating dyes are light-sensitive; keep SYBR master mix protected from light and dispose according to institutional guidelines."
+        ],
+        reagents=[
+            ProtocolReagent("2X SYBR Green qPCR Master Mix", "2X", "10.0 uL/rxn", "Thaw on ice protected from light"),
+            ProtocolReagent("Forward & Reverse Primers", "10 uM stock", "0.8 uL each/rxn", "400 nM final per primer"),
+            ProtocolReagent("cDNA Template / NTC Water", "~10 ng cDNA", "2.0 uL/rxn", "Always include triplicate No-Template Controls"),
+            ProtocolReagent("Nuclease-Free Water", "Molecular grade", "6.4 uL/rxn", "QS to 20.0 uL"),
+        ],
+        materials_equipment=[
+            "Real-time thermal cycler with SYBR/FAM optical channel",
+            "Optical 96-well or 384-well PCR plates and optical adhesive seals",
+        ],
+        steps=[
+            ProtocolStep(1, "Master Mix Assembly", "Combine 2X SYBR mix, primers, and water on ice with 10% overage for all target and reference genes."),
+            ProtocolStep(2, "Cycling & Melt Acquisition", "Run 95 C 3 min; 40x (95 C 10 s, 60 C 30 s) followed by 65->95 C 0.5 C/step melt curve."),
+            ProtocolStep(3, "MIQE QC & ddCt", "Verify replicate SD <= 0.25, NTC Ct >= 35, and single melt peak before running analyze_ddct or analyze_pfaffl."),
+        ],
+        troubleshooting=[
+            TroubleshootingItem("Low-Tm peak (~72-76 C) in melt curve", "Primer-dimer formation", "Lower primer concentration to 200 nM or redesign primers."),
+        ],
+        references=["Bustin, S. A., et al. (2009). The MIQE guidelines. Clinical Chemistry, 55(4), 611-622."]
+    ),
+    "ngs_illumina_library_prep": LabProtocol(
+        protocol_id="ngs_illumina_library_prep",
+        title="Illumina NGS End-Repair, Adapter Ligation & Double-Sided SPRI",
+        category="Sequencing & Genomics",
+        summary="dsDNA library construction from fragmented genomic DNA including 10:1 Y-adapter ligation, 0.55x/0.80x SPRI selection, and equimolar pooling.",
+        estimated_time="3.5 hours",
+        skill_level="Advanced",
+        safety_notes=[
+            "Ethanol 80% wash solution is flammable; prepare fresh daily to prevent bead over-drying or yield loss."
+        ],
+        reagents=[
+            ProtocolReagent("NEBNext End-Repair / dA-Tailing Mix", "1X", "10.0 uL/rxn", "20 C 30 min then 65 C 30 min"),
+            ProtocolReagent("Illumina Indexed Y-Adapters", "15 uM stock", "2.5 uL/rxn", "Dilute to maintain ~10:1 adapter:insert molar ratio"),
+            ProtocolReagent("Ligation Master Mix", "1X", "30.0 uL/rxn", "20 C 15 min without heated lid"),
+            ProtocolReagent("SPRI Magnetic Beads", "1X suspension", "40 uL (0.8x)", "Wash 2x freshly prepared 80% ethanol"),
+        ],
+        materials_equipment=[
+            "96-well magnetic separation rack",
+            "Qubit dsDNA HS fluorometer and TapeStation/Bioanalyzer",
+        ],
+        steps=[
+            ProtocolStep(1, "End Repair & Adapter Ligation", "Perform end prep followed by 10:1 molar ratio adapter ligation computed via plan_adapter_ligation."),
+            ProtocolStep(2, "Double-Sided SPRI Selection", "Bind undesired >600 bp fragments at 0.55x, move supernatant, recover 300-500 bp target with second bead addition to 0.80x."),
+            ProtocolStep(3, "Quantify & Multiplex", "Compute nM via calculate_library_molarity and verify 2-channel index balance via plan_multiplex_pool."),
+        ],
+        troubleshooting=[
+            TroubleshootingItem("120-140 bp peak present on TapeStation", "Residual adapter dimers carried over", "Repeat 0.8x single-sided SPRI bead cleanup."),
+        ],
+        references=["Illumina TruSeq DNA Library Prep Reference Guide."]
+    ),
+    "mammalian_pei_transfection": LabProtocol(
+        protocol_id="mammalian_pei_transfection",
+        title="Mammalian HEK293T PEI Transient Transfection (3:1 Ratio)",
+        category="Cell Culture & Protein Expression",
+        summary="Cost-effective polyethylenimine (PEI MAX, 1 mg/mL) plasmid DNA transfection in 6-well plates scaled dynamically to vessel surface area.",
+        estimated_time="45 minutes + 48 h expression",
+        skill_level="Intermediate",
+        safety_notes=[
+            "Perform all open vessel handling inside a certified Class II Biosafety Cabinet (BSC) using sterile technique."
+        ],
+        reagents=[
+            ProtocolReagent("Opti-MEM Reduced-Serum Medium", "1X", "250 uL/well", "Warm to RT/37 C prior to complexing"),
+            ProtocolReagent("Endotoxin-Free Plasmid DNA", "1.0 mg/mL", "2.5 ug/well", "Use low-endotoxin midi/maxiprep DNA"),
+            ProtocolReagent("Linear PEI MAX (40 kDa, pH 7.0)", "1.0 mg/mL", "7.5 uL/well", "3:1 w/w PEI:DNA ratio"),
+        ],
+        materials_equipment=[
+            "Class II Biosafety Cabinet and humidified 5% CO2 incubator at 37 C",
+            "HEK293T cells at 60-75% confluency verified via hemocytometer/confluency tracker",
+        ],
+        steps=[
+            ProtocolStep(1, "Verify Confluency", "Seed cells 24 h ahead via plan_cell_seeding so culture reaches ~70% confluency on day of transfection."),
+            ProtocolStep(2, "Form PEI:DNA Polyplexes", "Dilute 2.5 ug DNA into 125 uL Opti-MEM and 7.5 uL PEI into 125 uL Opti-MEM separately, combine gently, incubate 15 min at RT."),
+            ProtocolStep(3, "Add Dropwise & Harvest", "Distribute 250 uL polyplex dropwise per well; harvest protein or assay readout at 48-72 h post-transfection."),
+        ],
+        troubleshooting=[
+            TroubleshootingItem("High cytotoxicity after 24 h", "Excess PEI ratio or antibiotic in transfection complex", "Ensure Opti-MEM contains no antibiotics and verify PEI pH 7.0."),
+        ],
+        references=["Longo, P. A., et al. (2013). Transient mammalian cell transfection with polyethylenimine (PEI). Methods in Enzymology, 529, 227-240."]
+    ),
+    "proteomics_trypsin_stagetip": LabProtocol(
+        protocol_id="proteomics_trypsin_stagetip",
+        title="In-Solution Reduction/Alkylation, Trypsin Digest & C18 StageTip",
+        category="Proteomics & Mass Spectrometry",
+        summary="Bottom-up LC-MS/MS sample prep: DTT cysteine reduction, IAA alkylation (+57.021 Da), sequencing-grade trypsin digestion (1:50), and Empore C18 desalting.",
+        estimated_time="Overnight digestion + 1 h desalting",
+        skill_level="Advanced",
+        safety_notes=[
+            "Trifluoroacetic acid (TFA) and acetonitrile are volatile and corrosive/toxic; prepare buffers in a chemical fume hood."
+        ],
+        reagents=[
+            ProtocolReagent("DTT Stock Solution", "500 mM in 50 mM ABC", "10 mM final", "Reduce disulfides 30 min at 56 C"),
+            ProtocolReagent("Iodoacetamide (IAA) Fresh Stock", "500 mM in 50 mM ABC", "20 mM final", "Alkylate 30 min in dark at RT"),
+            ProtocolReagent("Sequencing-Grade Modified Trypsin", "0.5 ug/uL", "1:50 enzyme:protein", "Digest 12-16 h at 37 C"),
+            ProtocolReagent("0.1% TFA / 80% ACN StageTip Buffers", "HPLC/LC-MS grade", "1.0 mL/sample", "Condition, load, wash, and elute from C18 disks"),
+        ],
+        materials_equipment=[
+            "Low-binding microcentrifuge tubes and thermomixer at 37 C / 56 C",
+            "3M Empore C18 StageTip spin tips and benchtop microcentrifuge",
+        ],
+        steps=[
+            ProtocolStep(1, "Reduce & Alkylate", "Add DTT to 10 mM (30 min 56 C), cool to RT, add freshly prepared IAA to 20 mM (30 min dark) using plan_in_solution_digest volumes."),
+            ProtocolStep(2, "Tryptic Digestion & Quench", "Add trypsin at 1:50 w/w overnight at 37 C; quench digestion to pH < 2.5 with 10% TFA before C18 binding."),
+            ProtocolStep(3, "C18 StageTip Cleanup", "Load peptides onto conditioned C18 disks (1 disk per ~15 ug peptide), wash 2x 0.1% TFA, elute in 60-80% ACN, and SpeedVac dry."),
+        ],
+        troubleshooting=[
+            TroubleshootingItem("High missed cleavages detected by LC-MS", "Insufficient denaturation or inactive trypsin", "Verify pH 7.8-8.2 prior to trypsin addition and avoid >2 M urea during digestion."),
+        ],
+        references=["Rappsilber, J., Mann, M., & Ishihama, Y. (2007). Protocol for micro-purification, enrichment, pre-fractionation and storage of peptides for proteomics using StageTips. Nature Protocols, 2(8), 1896-1906."]
+    ),
 }
 
 

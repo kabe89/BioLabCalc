@@ -8,7 +8,11 @@
 [![Conda Environment](https://img.shields.io/badge/conda-environment.yml-green.svg)](environment.yml)
 [![Security: CodeQL](https://img.shields.io/badge/security-CodeQL%20passed-success.svg)](https://github.com/kabe89/BioLabCalc/security)
 [![Wiki: 24 Guides](https://img.shields.io/badge/wiki-24%20guides-blue.svg)](https://github.com/kabe89/BioLabCalc/wiki)
-[![Tests](https://img.shields.io/badge/tests-628%20passed-brightgreen.svg)](#-running-tests)
+[![Tests](https://img.shields.io/badge/tests-877%20passed-brightgreen.svg)](#-running-tests)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/biolabcalc.svg)](https://pypi.org/project/biolabcalc/)
+[![Total Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
+[![Unique Cloners](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/unique_cloners.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
+[![Repo Views](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/views.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Code Style](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
 
@@ -59,7 +63,9 @@
   - [20. Interactive SVG Plasmid Workbench (`interactive_plasmid`)](#20-interactive-svg-plasmid-workbench)
   - [21. Standard Lab Protocols & SOP Execution (`protocols`)](#21-standard-lab-protocols--sop-execution)
 - [Command-Line Interface (CLI)](#-command-line-interface-cli)
+- [Quantitative Assays & Multi-Omics Suite](#-quantitative-assays--multi-omics-suite)
 - [Documentation & 24-Guide Wiki Directory](#-documentation--24-guide-wiki-directory)
+- [Repository Growth & Traffic](#-repository-growth--traffic)
 - [Planned Features & Strategic Roadmap](#-planned-features--strategic-roadmap)
 - [Running Tests](#-running-tests)
 - [Contributing](#-contributing)
@@ -79,7 +85,7 @@ Modern life science research laboratories operate under significant friction:
 **BioLabCalc** solves this by delivering a completely free, open-source, and self-contained computational molecular biology suite and benchtop ELN:
 * 🌐 **Zero Server Hosting**: Requires no servers, cloud hosting, or database administrators. Runs directly on your workstation or shared lab directory.
 * 🔒 **100% Offline & Air-Gapped Ready**: Operates with total data sovereignty. No data ever leaves your computer; fully functional on air-gapped wet-lab workstations.
-* 📦 **Zero Mandatory Dependencies**: Core biophysical calculators and parsers run on pure Python standard library. Optional scientific extensions (`numpy`, `openpyxl`, `biopython`, `matplotlib`) are purely opt-in extras.
+* 📦 **Zero Mandatory Dependencies & Zero Biopython**: Core biophysical calculators, nonlinear curve fitters (4PL/5PL, Michaelis-Menten), sequence tools, and instrument parsers run 100% on the Python 3.8–3.15 standard library (`dependencies = []`, zero Biopython/scipy/pandas imports). Optional UI, server, and workbook extras (`openpyxl`, `matplotlib`, `Pillow`, `fastapi`, `uvicorn`, `sqlalchemy`, `PyYAML`, `boto3`) are strictly opt-in.
 * 💾 **Zero-Install Portable Run**: Execute immediately from a USB flash drive or shared network folder (`run_lab.bat` / `run_lab.sh`) without administrator rights or package installation.
 * 🤝 **Open Source & Extensible**: 100% MIT licensed with no paywalls or gated features.
 
@@ -765,6 +771,19 @@ biolabcalc pcr -l 650 -t 5.0 -c 30 -v 50.0 -s "ATGCCGTCCAGGCTGCTGGTC"
 
 ---
 
+## 📊 Quantitative Assays & Multi-Omics Suite
+
+In addition to molecular cloning, IVT, and the local ELN, BioLabCalc includes zero-dependency pure-Python 3.8–3.15 engines for quantitative bench assays (`pip` extra optional):
+
+* **Dose-Response & ELISA (`biolabcalc.dose_response`)**: Pure-Python Levenberg-Marquardt & bounded Nelder-Mead `fit_4pl` / `fit_5pl` regression, safe inverse ELISA concentration interpolation (`OUT_OF_RANGE` / `BELOW_LLOQ` / `ABOVE_ULOQ`), and MTT/CCK-8 cell viability normalization (`dose-response`, `elisa`, `viability`).
+* **Enzyme Kinetics & Wet-Lab Biostatistics (`biolabcalc.enzyme_kinetics`, `biolabcalc.stats_qc`)**: Michaelis-Menten, Haldane substrate inhibition, global 4-mechanism AICc ranking, Cheng-Prusoff $K_i$ with Morrison tight-binding audit, Welch t-test, Mann-Whitney U, one-way ANOVA + Benjamini-Hochberg FDR, Grubbs outlier test, and Z'-factor / SSMD plate QC (`kinetics`, `stats-qc`).
+* **MIQE qPCR & Western Blot Densitometry (`biolabcalc.qpcr`, `biolabcalc.densitometry`)**: Livak $\Delta\Delta C_t$, Pfaffl efficiency-corrected ratios, melt-curve $-dF/dT$ $T_m$ & primer-dimer flagging, MIQE audit thresholds, 1D baseline-subtracted lane IOD, housekeeping normalization, and Bio-Rad `.scn`/`.1sc` multi-lane quantitation (`qpcr`, `densitometry`).
+* **NGS Prep & Cell Culture (`biolabcalc.ngs_prep`, `biolabcalc.cell_culture`)**: Qubit-to-nM conversion, Y-adapter stoichiometry, single & double-sided SPRI cleanup, Hamming-distance & Illumina 2-channel `G` dark-cycle multiplex pooling, hemocytometer viability, 8+ vessel seeding scales, PEI/Lipofectamine transfection, and Cas9 RNP assembly (`ngs-molarity`, `ngs-pool`, `cell-count`, `cell-seed`).
+* **Isothermal Amplification & Proteomics (`biolabcalc.isothermal`, `biolabcalc.proteomics`)**: 10X LAMP primer mixes with phenol-red Tris buffer alerts, Phi29 RCA, RPA primer QC, and 7-protease in-silico cleavage with proline block, carbamidomethyl-C/Met-ox shifts, $m/z$ ($z=+1..+4$), GRAVY, and C18 StageTip sizing (`lamp`, `rpa-check`, `proteomics-digest`).
+* **11-Tab Printable Excel Workbook**: `excel-template` adds `Dose_Response_4PL`, `Enzyme_Kinetics`, `qPCR_ddCt`, and `NGS_Pooling` worksheets alongside the core 7 biochemical tabs.
+
+---
+
 ## 📚 Documentation & 24-Guide Wiki Directory
 
 Comprehensive documentation, scientific derivations, and deployment guides are hosted on the [BioLabCalc GitHub Wiki](https://github.com/kabe89/BioLabCalc/wiki):
@@ -823,10 +842,10 @@ pytest tests/
 ```
 
 ```text
-======================= 628 passed, 6 skipped in 3.35s =======================
+======================= 877 passed, 6 skipped in 3.35s =======================
 ```
 
-All 628 automated test items execute cleanly across Python 3.8, 3.9, 3.10, 3.11, and 3.12 with 100% mathematical accuracy.
+All 877 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
 
 ```bash
 # Run Git Security & PII Compliance Audit
@@ -835,6 +854,26 @@ python scripts/security_audit.py
 # Verify Wiki Link Integrity
 python scripts/verify_wiki.py
 ```
+
+---
+
+## 📈 Repository Growth & Traffic
+
+Daily anonymized clone and view metrics are aggregated idempotently via GitHub Actions on the `traffic-data` orphan branch (`scripts/update_traffic_stats.py`):
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones_chart_dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones_chart.svg">
+    <img alt="BioLabCalc Cumulative Total Clones Over Time" src="https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones_chart.svg">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://www.star-history.com/#kabe89/BioLabCalc&Date">
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=kabe89/BioLabCalc&type=Date">
+  </a>
+</p>
 
 ---
 

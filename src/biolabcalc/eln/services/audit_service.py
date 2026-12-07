@@ -16,6 +16,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
+
 
 def _get_audit_log_path() -> Optional[str]:
     env_path = os.environ.get("BIOLABCALC_AUDIT_LOG")
@@ -77,15 +79,86 @@ class AuditService:
 
     GENESIS_HASH: str = "0" * 64
 
-    def __init__(self, log_path: Optional[str] = None) -> None:
+    def __init__(self, log_path: Optional[str] = None, store: Optional[SQLiteStore] = None) -> None:
         """
-        Initialize the audit service with an empty ledger and thread lock.
-
+        Initialize the audit service with SQLite persistence and thread lock.
         """
         self._lock = threading.RLock()
         self._events: List[AuditEvent] = []
-        self._log_path = log_path if log_path is not None else _get_audit_log_path()
-        self._load_from_disk()
+        self._seq_counter: int = 0
+        self._explicit_log_path = log_path is not None
+        self._log_path = log_path
+        self._explicit_store = store is not None
+        self._store = store or get_sqlite_store()
+        self._reload_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._reload_from_store()
+        return self._store
+
+    def _reload_from_store(self) -> None:
+        self._events = []
+        self._seq_counter = 0
+        if self._explicit_log_path and self._log_path and os.path.isfile(self._log_path):
+            self._load_from_disk()
+            return
+        try:
+            items = self._store.list_entities("audit_event")
+            parsed: List[Tuple[int, AuditEvent]] = []
+            for idx, item in enumerate(items):
+                seq = int(item.get("seq", idx)) if isinstance(item, dict) and "event" in item else idx
+                data = item["event"] if isinstance(item, dict) and "event" in item else item
+                event = AuditEvent(
+                    event_id=data["event_id"],
+                    timestamp=data["timestamp"],
+                    entity_type=data["entity_type"],
+                    entity_id=data["entity_id"],
+                    action=data["action"],
+                    performed_by=data["performed_by"],
+                    previous_state=data.get("previous_state"),
+                    new_state=data.get("new_state"),
+                    metadata=data.get("metadata", {}),
+                    prev_hash=data["prev_hash"],
+                    event_hash=data["event_hash"],
+                )
+                parsed.append((seq, event))
+            parsed.sort(key=lambda pair: pair[0])
+            self._events = [pair[1] for pair in parsed]
+            if parsed:
+                self._seq_counter = max(pair[0] for pair in parsed) + 1
+        except Exception:
+            pass
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            return {"events": [e.to_dict() for e in self._events]}
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for idx, data in enumerate(state.get("events", [])):
+                event = AuditEvent(
+                    event_id=data["event_id"],
+                    timestamp=data["timestamp"],
+                    entity_type=data["entity_type"],
+                    entity_id=data["entity_id"],
+                    action=data["action"],
+                    performed_by=data["performed_by"],
+                    previous_state=data.get("previous_state"),
+                    new_state=data.get("new_state"),
+                    metadata=data.get("metadata", {}),
+                    prev_hash=data["prev_hash"],
+                    event_hash=data["event_hash"],
+                )
+                self._events.append(event)
+                store.put_entity("audit_event", event.event_id, {"seq": self._seq_counter, "event": event.to_dict()})
+                self._seq_counter += 1
 
     def _load_from_disk(self) -> None:
         if not self._log_path or not os.path.isfile(self._log_path):
@@ -183,6 +256,7 @@ class AuditService:
         Return Type: AuditEvent (the committed immutable record).
         """
         with self._lock:
+            store = self._sync_store()
             event_id = str(uuid.uuid4())
             timestamp = datetime.now(timezone.utc).isoformat()
             prev_hash = self._events[-1].event_hash if self._events else self.GENESIS_HASH
@@ -215,6 +289,15 @@ class AuditService:
                 event_hash=event_hash,
             )
             self._events.append(event)
+            try:
+                store.put_entity(
+                    "audit_event",
+                    event_id,
+                    {"seq": self._seq_counter, "event": event.to_dict()},
+                )
+                self._seq_counter += 1
+            except Exception:
+                pass
             if self._log_path:
                 try:
                     with open(self._log_path, "a", encoding="utf-8") as f:
@@ -238,6 +321,7 @@ class AuditService:
         Return Type: List[AuditEvent]
         """
         with self._lock:
+            self._sync_store()
             filtered = self._events
             if entity_type is not None:
                 filtered = [e for e in filtered if e.entity_type == entity_type]
@@ -254,6 +338,7 @@ class AuditService:
             - Optional[str]: Detailed diagnostic error message if corrupted, None if valid.
         """
         with self._lock:
+            self._sync_store()
             if not self._events:
                 return True, None
 
@@ -294,7 +379,14 @@ class AuditService:
 
         """
         with self._lock:
+            store = self._sync_store()
+            for ev in list(self._events):
+                try:
+                    store.delete_entity("audit_event", ev.event_id)
+                except Exception:
+                    pass
             self._events.clear()
+            self._seq_counter = 0
             if self._log_path and os.path.exists(self._log_path):
                 try:
                     os.remove(self._log_path)

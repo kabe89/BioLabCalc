@@ -20,7 +20,23 @@ class EphysService:
     """Service governing electrophysiology current recordings and kinetic analysis."""
 
     def __init__(self, store: Optional[SQLiteStore] = None) -> None:
-        self._store = store or get_sqlite_store()
+        self._explicit_store = store is not None
+        self._store_ref = store or get_sqlite_store()
+
+    @property
+    def _store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store_ref
+        return get_sqlite_store()
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        return {"recordings": self._store.list_entities("ephys_recording")}
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        for item in state.get("recordings", []):
+            rec_id = item.get("recording_id")
+            if rec_id:
+                self._store.put_entity("ephys_recording", rec_id, item)
 
     def parse_and_analyze_abf(
         self,

@@ -674,6 +674,125 @@ def _build_lab_notebook_template(wb: Any, output_path: str) -> str:
 
     _autofit_columns(ws_ec)
 
+    # Sheet 8: Dose-Response 4PL Calculator
+    ws_dr = wb.create_sheet(title="Dose_Response_4PL")
+    ws_dr.views.sheetView[0].showGridLines = True
+    ws_dr.cell(row=1, column=1, value="4PL Dose-Response & ELISA Interpolation").font = TITLE_FONT
+    ws_dr.cell(row=2, column=1, value="Four-parameter logistic curve parameters and inverse concentration estimation.").font = NOTE_FONT
+    dr_rows = [
+        ("Bottom Asymptote (A)", 0.05, "Signal/OD", "Min plateau response"),
+        ("Top Asymptote (D)", 2.80, "Signal/OD", "Max plateau response"),
+        ("IC50 / EC50 (C)", 25.0, "ng/mL or nM", "Half-maximal midpoint concentration"),
+        ("Hill Slope (B)", 1.15, "-", "Slope steepness factor"),
+        ("Observed Signal (Y)", 1.425, "Signal/OD", "Unknown sample measurement"),
+        ("Sample Dilution Factor", 5.0, "X", "Pre-assay dilution multiplier"),
+        ("Raw Interpolated Conc", "=B6*POWER(MAX(0.0001,((B5-B4)/MAX(0.0001,B8-B4))-1),1/B7)", "ng/mL", "4PL inverse solve"),
+        ("Corrected Sample Conc", "=B10*B9", "ng/mL", "Adjusted for dilution factor"),
+    ]
+    for idx, (m, v, u, n_txt) in enumerate(dr_rows, 4):
+        c1, c2, c3, c4 = ws_dr.cell(row=idx, column=1, value=m), ws_dr.cell(row=idx, column=2, value=v), ws_dr.cell(row=idx, column=3, value=u), ws_dr.cell(row=idx, column=4, value=n_txt)
+        c1.font = BOLD_FONT
+        c2.font = BOLD_FONT
+        c2.fill = CALC_FILL if (isinstance(v, str) and v.startswith("=")) else INPUT_FILL
+        c2.alignment = Alignment(horizontal="right")
+        c3.font = REGULAR_FONT
+        c4.font = NOTE_FONT
+        for cell in (c1, c2, c3, c4):
+            cell.border = THIN_BORDER
+    _configure_print_setup(ws_dr)
+    _autofit_columns(ws_dr)
+
+    # Sheet 9: Enzyme Kinetics (Michaelis-Menten & Cheng-Prusoff)
+    ws_ek = wb.create_sheet(title="Enzyme_Kinetics")
+    ws_ek.views.sheetView[0].showGridLines = True
+    ws_ek.cell(row=1, column=1, value="Enzyme Kinetics & Cheng-Prusoff Ki Worksheet").font = TITLE_FONT
+    ek_rows = [
+        ("Vmax", 120.0, "uM/min", "Maximum enzymatic velocity"),
+        ("Km", 15.0, "uM", "Michaelis constant"),
+        ("Substrate [S]", 30.0, "uM", "Assay substrate concentration"),
+        ("Enzyme [E]", 0.05, "uM", "Total active enzyme concentration"),
+        ("Observed IC50", 0.30, "uM", "Inhibitor IC50 at [S]"),
+        ("Predicted Rate v([S])", "=(B4*B6)/(B5+B6)", "uM/min", "Michaelis-Menten rate"),
+        ("kcat", "=B4/B7", "min^-1", "Turnover number (Vmax / [E])"),
+        ("Cheng-Prusoff Ki", "=B8/(1+(B6/B5))", "uM", "Competitive inhibitor constant Ki"),
+        ("[E] / Ki Tight-Binding Ratio", "=B7/B11", "-", "Flag Morrison tight-binding if > 0.1"),
+    ]
+    for idx, (m, v, u, n_txt) in enumerate(ek_rows, 4):
+        c1, c2, c3, c4 = ws_ek.cell(row=idx, column=1, value=m), ws_ek.cell(row=idx, column=2, value=v), ws_ek.cell(row=idx, column=3, value=u), ws_ek.cell(row=idx, column=4, value=n_txt)
+        c1.font = BOLD_FONT
+        c2.font = BOLD_FONT
+        c2.fill = CALC_FILL if (isinstance(v, str) and v.startswith("=")) else INPUT_FILL
+        c2.alignment = Alignment(horizontal="right")
+        c3.font = REGULAR_FONT
+        c4.font = NOTE_FONT
+        for cell in (c1, c2, c3, c4):
+            cell.border = THIN_BORDER
+    _configure_print_setup(ws_ek)
+    _autofit_columns(ws_ek)
+
+    # Sheet 10: qPCR Livak ddCt Quantification
+    ws_qp = wb.create_sheet(title="qPCR_ddCt")
+    ws_qp.views.sheetView[0].showGridLines = True
+    ws_qp.cell(row=1, column=1, value="MIQE qPCR Relative Expression (2^-ddCt)").font = TITLE_FONT
+    qp_rows = [
+        ("Control Target Mean Ct", 24.5, "cycles", "Untreated target gene Ct"),
+        ("Control Reference Mean Ct", 18.2, "cycles", "Untreated housekeeping gene Ct"),
+        ("Treatment Target Mean Ct", 21.1, "cycles", "Treated target gene Ct"),
+        ("Treatment Reference Mean Ct", 18.3, "cycles", "Treated housekeeping gene Ct"),
+        ("Control Delta Ct", "=B4-B5", "cycles", "Target Ct - Ref Ct"),
+        ("Treatment Delta Ct", "=B6-B7", "cycles", "Target Ct - Ref Ct"),
+        ("Delta-Delta Ct (ddCt)", "=B9-B8", "cycles", "Treatment dCt - Control dCt"),
+        ("Relative Fold Change (2^-ddCt)", "=POWER(2, -B10)", "fold", "Fold change vs control"),
+        ("Log2 Fold Change", "=-B10", "log2", "Positive indicates upregulation"),
+    ]
+    for idx, (m, v, u, n_txt) in enumerate(qp_rows, 4):
+        c1, c2, c3, c4 = ws_qp.cell(row=idx, column=1, value=m), ws_qp.cell(row=idx, column=2, value=v), ws_qp.cell(row=idx, column=3, value=u), ws_qp.cell(row=idx, column=4, value=n_txt)
+        c1.font = BOLD_FONT
+        c2.font = BOLD_FONT
+        c2.fill = CALC_FILL if (isinstance(v, str) and v.startswith("=")) else INPUT_FILL
+        c2.alignment = Alignment(horizontal="right")
+        c3.font = REGULAR_FONT
+        c4.font = NOTE_FONT
+        for cell in (c1, c2, c3, c4):
+            cell.border = THIN_BORDER
+    _configure_print_setup(ws_qp)
+    _autofit_columns(ws_qp)
+
+    # Sheet 11: NGS Library Molarity & Pooling
+    ws_ngs = wb.create_sheet(title="NGS_Pooling")
+    ws_ngs.views.sheetView[0].showGridLines = True
+    ws_ngs.cell(row=1, column=1, value="NGS Library Molarity & Multiplex Pooling Calculator").font = TITLE_FONT
+    ngs_headers = ["Library ID", "Qubit (ng/uL)", "Avg Size (bp)", "Molarity (nM)", "Target Pool (nM)", "Pool Vol (uL)", "Library Vol (uL)"]
+    for c_idx, h in enumerate(ngs_headers, 1):
+        c = ws_ngs.cell(row=3, column=c_idx, value=h)
+        c.fill = NAVY_HEADER
+        c.font = WHITE_BOLD_FONT
+        c.alignment = Alignment(horizontal="center")
+        c.border = HEADER_BORDER
+    ngs_samples = [
+        ("Sample_01", 12.5, 420, 4.0, 20.0),
+        ("Sample_02", 8.4, 380, 4.0, 20.0),
+        ("Sample_03", 19.2, 460, 4.0, 20.0),
+    ]
+    for idx, (sid, ng_ul, bp, t_nm, p_vol) in enumerate(ngs_samples, 4):
+        row_vals = [
+            sid, ng_ul, bp,
+            f"=(B{idx}*1000000)/(660*C{idx})",
+            t_nm, p_vol,
+            f"=(E{idx}*F{idx})/D{idx}",
+        ]
+        for c_idx, val in enumerate(row_vals, 1):
+            c = ws_ngs.cell(row=idx, column=c_idx, value=val)
+            c.font = BOLD_FONT if c_idx in (4, 7) else REGULAR_FONT
+            if c_idx in (4, 7):
+                c.fill = CALC_FILL
+            elif c_idx in (2, 3, 5, 6):
+                c.fill = INPUT_FILL
+            c.border = THIN_BORDER
+            c.alignment = Alignment(horizontal="right" if c_idx >= 2 else "left")
+    _configure_print_setup(ws_ngs)
+    _autofit_columns(ws_ngs)
+
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     wb.save(output_path)
     return output_path

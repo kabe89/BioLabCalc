@@ -7,15 +7,36 @@ longitudinal welfare scoring, tissue harvesting linkages, and ARRIVE 2.0 report 
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import functools
+import os
+from typing import Any, Callable, Dict, List, Optional
 
 from ...services.in_vivo_service import get_in_vivo_service
-from ..auth import UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service
 from ..router import Router
 
 router = Router(prefix="/api/v1/in-vivo")
 in_vivo_service = get_in_vivo_service()
 auth_service = get_auth_service()
+
+
+def _require_http_permission(permission: str) -> Callable:
+    checker = auth_service.require_permission(permission)
+
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if (
+                kwargs.get("current_user") is not None
+                or any(isinstance(a, UserSession) for a in args)
+                or os.environ.get("BIOLABCALC_STRICT_AUTH") == "1"
+            ):
+                return checker(func)(*args, **kwargs)
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 @router.get("/strains")
@@ -26,6 +47,7 @@ def list_strains(current_user: Optional[UserSession] = None) -> Dict[str, Any]:
 
 
 @router.post("/strains")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def create_strain(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Register a new mouse genetic strain."""
     strain = in_vivo_service.create_strain(
@@ -54,6 +76,7 @@ def list_subjects(
 
 
 @router.post("/subjects")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def create_subject(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Enroll a new individual mouse subject."""
     subject = in_vivo_service.create_subject(
@@ -78,6 +101,7 @@ def list_observations(subject_id: Optional[str] = None, current_user: Optional[U
 
 
 @router.post("/observations")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def log_observation(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Log clinical observation and evaluate humane endpoint triggers."""
     obs = in_vivo_service.log_observation(
@@ -99,6 +123,7 @@ def list_experiments(current_user: Optional[UserSession] = None) -> Dict[str, An
 
 
 @router.post("/experiments")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def create_experiment(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Create an ARRIVE 2.0 structured experiment record."""
     exp = in_vivo_service.create_experiment(
@@ -127,6 +152,7 @@ def get_experiment(experiment_id: str, current_user: Optional[UserSession] = Non
 
 
 @router.post("/experiments/{experiment_id}/harvest")
+@_require_http_permission(PERM_ENTRY_CREATE)
 def link_harvested_tissue(
     experiment_id: str, payload: Dict[str, Any], current_user: Optional[UserSession] = None
 ) -> Dict[str, Any]:

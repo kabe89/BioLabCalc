@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .audit_service import get_audit_service
 from .sequence_service import get_sequence_service
+from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
 
 
 @dataclass
@@ -118,17 +119,38 @@ class FPLCService:
     gel electrophoresis, and freezer inventory.
     """
 
-    def __init__(self, storage_path: Optional[str] = None) -> None:
+    def __init__(self, storage_path: Optional[str] = None, store: Optional[SQLiteStore] = None) -> None:
         """
-        Initialize FPLCService in-memory repository and audit link, optionally loading persisted pools.
+        Initialize FPLCService with SQLite persistence and optional JSON state file.
         """
         self._lock = threading.RLock()
         self._pools: Dict[str, FractionPoolResult] = {}
         self._audit_service = get_audit_service()
         self._sequence_service = get_sequence_service()
         self._storage_path = storage_path or os.environ.get("BIOLABCALC_FPLC_STORE")
+        self._explicit_store = store is not None
+        self._store = store or get_sqlite_store()
+        self._reload_from_store()
         if self._storage_path and os.path.exists(self._storage_path):
             self.load_state(self._storage_path)
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._reload_from_store()
+        return self._store
+
+    def _reload_from_store(self) -> None:
+        self._pools.clear()
+        try:
+            for p_data in self._store.list_entities("fplc_pool"):
+                pool = FractionPoolResult(**p_data)
+                self._pools[pool.pool_id] = pool
+        except Exception:
+            pass
 
     def _auto_save(self) -> None:
         if self._storage_path:
@@ -136,12 +158,16 @@ class FPLCService:
 
     def export_state_dict(self) -> Dict[str, Any]:
         with self._lock:
+            self._sync_store()
             return {"pools": [p.to_dict() for p in self._pools.values()]}
 
     def import_state_dict(self, state: Dict[str, Any]) -> None:
         with self._lock:
+            store = self._sync_store()
             for p_data in state.get("pools", []):
-                self._pools[p_data["pool_id"]] = FractionPoolResult(**p_data)
+                pool = FractionPoolResult(**p_data)
+                self._pools[pool.pool_id] = pool
+                store.put_entity("fplc_pool", pool.pool_id, pool.to_dict())
 
     def save_state(self, filepath: Optional[str] = None) -> str:
         """Persist fraction pools atomically to disk."""
@@ -369,7 +395,9 @@ class FPLCService:
         )
 
         with self._lock:
+            store = self._sync_store()
             self._pools[pool_id] = pool_result
+            store.put_entity("fplc_pool", pool_id, pool_result.to_dict())
 
             self._audit_service.record_event(
                 entity_type="fplc_pool",
@@ -408,6 +436,7 @@ class FPLCService:
         Return Type: FractionPoolResult
         """
         with self._lock:
+            store = self._sync_store()
             pool = self._pools.get(pool_id)
             if not pool:
                 raise KeyError(f"Fraction pool '{pool_id}' not found.")
@@ -421,6 +450,8 @@ class FPLCService:
                 for tid in tube_ids:
                     if tid not in pool.linked_tube_ids:
                         pool.linked_tube_ids.append(tid)
+
+            store.put_entity("fplc_pool", pool_id, pool.to_dict())
 
             self._audit_service.record_event(
                 entity_type="fplc_pool",
@@ -442,6 +473,7 @@ class FPLCService:
         Return Type: Optional[FractionPoolResult]
         """
         with self._lock:
+            self._sync_store()
             return self._pools.get(pool_id)
 
     def clear_for_testing(self) -> None:
@@ -450,6 +482,12 @@ class FPLCService:
 
         """
         with self._lock:
+            store = self._sync_store()
+            for pid in list(self._pools.keys()):
+                try:
+                    store.delete_entity("fplc_pool", pid)
+                except Exception:
+                    pass
             self._pools.clear()
 
 

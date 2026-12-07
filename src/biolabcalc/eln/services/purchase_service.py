@@ -26,8 +26,24 @@ class PurchaseService:
     """Thread-safe persistent service managing lab purchasing, budget tracking, and receipt handoff."""
 
     def __init__(self, store: Optional[SQLiteStore] = None) -> None:
-        self._store = store or get_sqlite_store()
+        self._explicit_store = store is not None
+        self._store_ref = store or get_sqlite_store()
         self._lock = threading.RLock()
+
+    @property
+    def _store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store_ref
+        return get_sqlite_store()
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            return {"orders": self._store.list_entities("purchase_order")}
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            for item in state.get("orders", []):
+                self._store.put_entity("purchase_order", item["order_id"], item)
 
     def create_order(
         self,
@@ -245,6 +261,71 @@ class PurchaseService:
         return buf.getvalue()
 
     export_orders_csv = export_csv
+
+    def generate_reagent_order_from_protocol(
+        self,
+        protocol_or_id: Any,
+        scale_factor: float = 1.0,
+        vendor: str = "Lab Supply",
+        grant_code: str = "UNASSIGNED",
+        requested_by: str = "active_researcher",
+        unit_price_usd: float = 45.0,
+        create_orders: bool = False,
+    ) -> Dict[str, Any]:
+        """Generate structured reagent line-items (and optional POs) from a LabProtocol or catalog ID."""
+        if isinstance(protocol_or_id, str):
+            from biolabcalc.protocols import get_protocol
+
+            proto = get_protocol(protocol_or_id)
+        else:
+            proto = protocol_or_id
+
+        reagents = getattr(proto, "reagents", ()) or ()
+        scale = max(0.01, float(scale_factor))
+        items: List[Dict[str, Any]] = []
+        created_orders: List[Dict[str, Any]] = []
+        proto_id = getattr(proto, "protocol_id", "custom_protocol")
+        proto_title = getattr(proto, "title", str(proto_id))
+
+        with self._lock:
+            for reg in reagents:
+                item_name = str(getattr(reg, "name", reg))
+                conc = str(getattr(reg, "concentration", ""))
+                amt = str(getattr(reg, "amount_or_volume", ""))
+                entry: Dict[str, Any] = {
+                    "item_name": item_name,
+                    "concentration": conc,
+                    "amount_or_volume": amt,
+                    "vendor": vendor,
+                    "quantity": round(scale, 2),
+                    "unit": "rxn_pack",
+                    "unit_price_usd": float(unit_price_usd),
+                    "grant_code": grant_code or "UNASSIGNED",
+                    "protocol_id": proto_id,
+                }
+                items.append(entry)
+                if create_orders:
+                    po = self.create_order(
+                        item_name=item_name,
+                        vendor=vendor,
+                        quantity=scale,
+                        unit="rxn_pack",
+                        unit_price_usd=unit_price_usd,
+                        category="reagent",
+                        grant_code=grant_code,
+                        requested_by=requested_by,
+                        notes=f"Auto-generated from protocol {proto_id} ({amt} @ {conc})",
+                    )
+                    created_orders.append(po)
+
+        return {
+            "protocol_id": proto_id,
+            "protocol_title": proto_title,
+            "scale_factor": scale,
+            "reagent_count": len(items),
+            "items": items,
+            "created_orders": created_orders,
+        }
 
 
 _purchase_service_instance: Optional[PurchaseService] = None

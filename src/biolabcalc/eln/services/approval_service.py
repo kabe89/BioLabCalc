@@ -194,11 +194,61 @@ class ApprovalService:
         Initialize the approval service with SQLite persistence, thread safety lock and registry.
         """
         self._lock = threading.RLock()
+        self._explicit_store = store is not None
         self._store = store or get_sqlite_store()
         self._records: Dict[str, ApprovalRecord] = {}
         self._history: Dict[str, List[ApprovalHistoryEvent]] = {}
         self._audit_service = audit_service or get_audit_service()
         self._load_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._records.clear()
+            self._history.clear()
+            self._load_from_store()
+        return self._store
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            return {
+                "records": [r.to_dict() for r in self._records.values()],
+                "history": [ev.to_dict() for evs in self._history.values() for ev in evs],
+            }
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for item in state.get("records", []):
+                rec = ApprovalRecord(
+                    entry_id=item["entry_id"],
+                    author_id=item.get("author_id", ""),
+                    policy=normalize_policy(item.get("policy", ApprovalPolicy.PEER_REVIEW)),
+                    status=normalize_status(item.get("status", ApprovalStatus.DRAFT)),
+                    designated_reviewer_id=item.get("designated_reviewer_id"),
+                    data_digest=item.get("data_digest", ""),
+                    reviewer_id=item.get("reviewer_id"),
+                    reviewer_role=item.get("reviewer_role"),
+                    review_notes=item.get("review_notes", ""),
+                    revision_comments=item.get("revision_comments"),
+                    checklists_verified=item.get("checklists_verified", False),
+                    signature_hash=item.get("signature_hash"),
+                    timestamp=item.get("timestamp"),
+                    submitted_at=item.get("submitted_at", ""),
+                    created_at=item.get("created_at", ""),
+                    updated_at=item.get("updated_at", ""),
+                    metadata=item.get("metadata", {}),
+                )
+                self._records[rec.entry_id] = rec
+                store.put_entity("approval_record", rec.entry_id, rec.to_dict())
+            for item in state.get("history", []):
+                ev = ApprovalHistoryEvent(**item)
+                self._history.setdefault(ev.entry_id, []).append(ev)
+                store.put_entity("approval_history", ev.event_id, ev.to_dict())
 
     def _load_from_store(self) -> None:
         try:
@@ -231,16 +281,18 @@ class ApprovalService:
             logger.warning(f"Error loading approvals from SQLite: {e}")
 
     def _save_record(self, record: ApprovalRecord) -> None:
+        store = self._sync_store()
         self._records[record.entry_id] = record
         try:
-            self._store.put_entity("approval_record", record.entry_id, record.to_dict())
+            store.put_entity("approval_record", record.entry_id, record.to_dict())
         except Exception as e:
             logger.warning(f"Failed to persist approval record {record.entry_id}: {e}")
 
     def _save_history(self, event: ApprovalHistoryEvent) -> None:
+        store = self._sync_store()
         self._history.setdefault(event.entry_id, []).append(event)
         try:
-            self._store.put_entity("approval_history", event.event_id, event.to_dict())
+            store.put_entity("approval_history", event.event_id, event.to_dict())
         except Exception as e:
             logger.warning(f"Failed to persist approval history {event.event_id}: {e}")
 
@@ -619,6 +671,7 @@ class ApprovalService:
         Return Type: List[ApprovalHistoryEvent]
         """
         with self._lock:
+            self._sync_store()
             events = self._history.get(entry_id, [])
             return list(events)
 
@@ -630,6 +683,7 @@ class ApprovalService:
         Return Type: Optional[ApprovalRecord]
         """
         with self._lock:
+            self._sync_store()
             return self._records.get(entry_id)
 
     def list_approvals(
@@ -645,6 +699,7 @@ class ApprovalService:
         Return Type: List[ApprovalRecord]
         """
         with self._lock:
+            self._sync_store()
             results = list(self._records.values())
             if status is not None:
                 norm_status = normalize_status(status)
@@ -662,6 +717,7 @@ class ApprovalService:
         Return Type: bool
         """
         with self._lock:
+            self._sync_store()
             record = self._records.get(entry_id)
             if not record or record.status != ApprovalStatus.APPROVED or not record.signature_hash:
                 return False
@@ -679,9 +735,10 @@ class ApprovalService:
         Clear all in-memory records and history. For test harness setup only.
         """
         with self._lock:
+            store = self._sync_store()
             for eid in list(self._records.keys()):
                 try:
-                    self._store.delete_entity("approval_record", eid)
+                    store.delete_entity("approval_record", eid)
                 except Exception:
                     pass
             for events in self._history.values():

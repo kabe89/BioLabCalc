@@ -12,11 +12,56 @@ import asyncio
 import collections
 import json
 import logging
+import os
 import threading
+import urllib.parse
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger("biolabcalc.eln.websocket")
+
+
+def validate_websocket_origin(origin: Optional[str], host: Optional[str] = None) -> bool:
+    """
+    Validate WebSocket Origin header against localhost, request Host, or BIOLABCALC_ALLOWED_ORIGINS.
+    Empty/absent Origin is allowed for non-browser CLI/test clients.
+    """
+    if not origin:
+        return True
+    try:
+        parsed = urllib.parse.urlparse(origin.strip())
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https", "ws", "wss"):
+        return False
+    origin_host = (parsed.hostname or "").lower()
+    if not origin_host:
+        return False
+
+    allowed_hosts = {"localhost", "127.0.0.1", "::1"}
+    if host:
+        host_clean = host.strip().lower()
+        if host_clean.startswith("["):
+            host_only = host_clean.split("]")[0].lstrip("[")
+        else:
+            host_only = host_clean.split(":")[0]
+        if host_only:
+            allowed_hosts.add(host_only)
+
+    extra = os.environ.get("BIOLABCALC_ALLOWED_ORIGINS", "")
+    for item in extra.split(","):
+        item_clean = item.strip().lower()
+        if not item_clean:
+            continue
+        if "://" in item_clean:
+            p = urllib.parse.urlparse(item_clean)
+            if p.hostname:
+                allowed_hosts.add(p.hostname.lower())
+        else:
+            allowed_hosts.add(item_clean.split(":")[0])
+
+    return origin_host in allowed_hosts
 
 
 class WebSocketConnection:
@@ -51,7 +96,7 @@ class WebSocketConnection:
                 if hasattr(self.websocket, "send_json"):
                     await self.websocket.send_json(data)
                 elif hasattr(self.websocket, "send_text"):
-                    await self.websocket.send_text(json.dumps(data))
+                    await self.websocket.send_text(json.dumps(data, default=str))
                 return
             except Exception as e:
                 logger.warning(f"Failed to transmit to WebSocket {self.client_id}: {e}")
@@ -78,18 +123,19 @@ class WebSocketManager:
         self._topic_subscribers: Dict[str, Set[str]] = {}
         self._topic_event_log: Dict[str, List[Dict[str, Any]]] = {}
 
-    def connect(self, client_id: str, websocket: Optional[Any] = None) -> WebSocketConnection:
+    def connect(self, client_id: Optional[str] = None, websocket: Optional[Any] = None) -> WebSocketConnection:
         """
         Register a new client connection.
 
-        Parameter client_id (str): Unique connection ID.
+        Parameter client_id (Optional[str]): Unique connection ID (auto-generated if omitted).
         Parameter websocket (Optional[Any]): ASGI WebSocket instance.
         Return Type: WebSocketConnection
         """
+        cid = client_id or f"client-{uuid.uuid4().hex}"
         with self._lock:
-            conn = WebSocketConnection(client_id=client_id, websocket=websocket)
-            self._connections[client_id] = conn
-            logger.info(f"Client '{client_id}' connected to WebSocket manager.")
+            conn = WebSocketConnection(client_id=cid, websocket=websocket)
+            self._connections[cid] = conn
+            logger.info(f"Client '{cid}' connected to WebSocket manager.")
             return conn
 
     def disconnect(self, client_id: str) -> None:

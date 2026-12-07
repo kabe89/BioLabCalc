@@ -228,12 +228,44 @@ class TimepointService:
         as deviated (default: 60.0s).
         """
         self._lock = threading.RLock()
+        self._explicit_store = store is not None
         self._store = store or get_sqlite_store()
         self._timepoints: Dict[str, Timepoint] = {}
         self._live_timers: Dict[str, LiveTimer] = {}
         self._tolerance_seconds = deviation_tolerance_seconds
         self._audit_service = get_audit_service()
         self._load_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._timepoints.clear()
+            self._live_timers.clear()
+            self._load_from_store()
+        return self._store
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            store = self._sync_store()
+            return {
+                "timepoints": store.list_entities("timepoint"),
+                "live_timers": store.list_entities("live_timer"),
+            }
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for item in state.get("timepoints", []):
+                tp = Timepoint(**item)
+                self._timepoints[tp.timepoint_id] = tp
+                store.put_entity("timepoint", tp.timepoint_id, tp.to_dict())
+            for item in state.get("live_timers", []):
+                timer = LiveTimer(**item)
+                self._live_timers[timer.timer_id] = timer
+                store.put_entity("live_timer", timer.timer_id, timer.to_dict())
 
     def _load_from_store(self) -> None:
         try:
@@ -249,19 +281,21 @@ class TimepointService:
             logger.warning(f"Error loading timepoints from SQLite: {e}")
 
     def _save_timepoint(self, timepoint: Timepoint) -> None:
+        store = self._sync_store()
         self._timepoints[timepoint.timepoint_id] = timepoint
         if len(self._timepoints) > 500:
             oldest_key = next(iter(self._timepoints))
             del self._timepoints[oldest_key]
         try:
-            self._store.put_entity("timepoint", timepoint.timepoint_id, timepoint.to_dict())
+            store.put_entity("timepoint", timepoint.timepoint_id, timepoint.to_dict())
         except Exception as e:
             logger.warning(f"Failed to persist timepoint {timepoint.timepoint_id}: {e}")
 
     def _save_timer(self, timer: LiveTimer) -> None:
+        store = self._sync_store()
         self._live_timers[timer.timer_id] = timer
         try:
-            self._store.put_entity("live_timer", timer.timer_id, timer.to_dict())
+            store.put_entity("live_timer", timer.timer_id, timer.to_dict())
         except Exception as e:
             logger.warning(f"Failed to persist live timer {timer.timer_id}: {e}")
 
@@ -385,6 +419,7 @@ class TimepointService:
         Return Type: Optional[LiveTimer]
         """
         with self._lock:
+            self._sync_store()
             return self._live_timers.get(timer_id)
 
     def list_active_timers(self) -> List[Dict[str, Any]]:
@@ -394,6 +429,7 @@ class TimepointService:
         Return Type: List[Dict[str, Any]]
         """
         with self._lock:
+            self._sync_store()
             return [t.tick() for t in self._live_timers.values()]
 
     def stop_live_timer(self, timer_id: str) -> Optional[Dict[str, Any]]:
@@ -404,10 +440,11 @@ class TimepointService:
         Return Type: Optional[Dict[str, Any]]
         """
         with self._lock:
+            store = self._sync_store()
             timer = self._live_timers.pop(timer_id, None)
             if timer:
                 try:
-                    self._store.delete_entity("live_timer", timer_id)
+                    store.delete_entity("live_timer", timer_id)
                 except Exception:
                     pass
                 return timer.stop()
@@ -421,8 +458,9 @@ class TimepointService:
         Return Type: List[Timepoint]
         """
         with self._lock:
+            store = self._sync_store()
             try:
-                stored = self._store.list_entities("timepoint")
+                stored = store.list_entities("timepoint")
                 entry_points = [Timepoint(**item) for item in stored if item.get("entry_id") == entry_id]
                 if entry_points:
                     return sorted(entry_points, key=lambda x: str(x.timestamp))
@@ -437,14 +475,15 @@ class TimepointService:
 
         """
         with self._lock:
+            store = self._sync_store()
             for tid in list(self._timepoints.keys()):
                 try:
-                    self._store.delete_entity("timepoint", tid)
+                    store.delete_entity("timepoint", tid)
                 except Exception:
                     pass
             for lid in list(self._live_timers.keys()):
                 try:
-                    self._store.delete_entity("live_timer", lid)
+                    store.delete_entity("live_timer", lid)
                 except Exception:
                     pass
             self._timepoints.clear()

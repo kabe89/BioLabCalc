@@ -54,6 +54,9 @@ export class GelCanvasViewer {
       dyeFrontY: 420,
       wellTopY: 60,
       ladderLaneIndex: 1,
+      gelId: null,
+      apiClient: null,
+      loadDemo: false,
       onLaneSelect: null,
       onBandsUpdated: null
     }, options);
@@ -83,12 +86,39 @@ export class GelCanvasViewer {
     // Lanes Collection
     this.lanes = [];
 
-    // Initialize Default 10-Lane Bio-Rad Criterion Gel for T7 RNAP
-    this._initDefaultLanes();
-    this._fitLadderCalibration();
+    if (this.options.loadDemo) {
+      this.loadDemoData();
+    }
     this._bindEvents();
     this.resize();
     this.render();
+  }
+
+  loadDemoData() {
+    this._initDefaultLanes();
+    this._fitLadderCalibration();
+    this.render();
+  }
+
+  async hydrateFromBackend(gelId = null) {
+    const targetId = gelId || this.options.gelId;
+    if (!this.options.apiClient || !targetId) return null;
+    this.options.gelId = targetId;
+    const gel = await this.options.apiClient.getGel(targetId);
+    if (gel && Array.isArray(gel.lanes)) {
+      this.lanes = gel.lanes;
+      this.render();
+    }
+    return gel;
+  }
+
+  async registerGelBackend(payload) {
+    if (!this.options.apiClient) return null;
+    const created = await this.options.apiClient.registerGel(payload);
+    if (created && (created.gel_id || created.id)) {
+      this.options.gelId = created.gel_id || created.id;
+    }
+    return created;
   }
 
   /**
@@ -561,6 +591,17 @@ export class GelCanvasViewer {
     if (lane) {
       lane.entities[entityType] = entityValue;
       this.render();
+    }
+    if (this.options.apiClient && this.options.gelId) {
+      Promise.resolve(
+        this.options.apiClient.tagGelLane(this.options.gelId, {
+          lane_index: laneIndex,
+          entity_type: entityType,
+          entity_value: entityValue
+        })
+      ).catch((err) => {
+        console.warn('[GelCanvasViewer] Failed to persist lane tag:', err);
+      });
     }
   }
 

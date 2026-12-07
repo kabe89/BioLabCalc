@@ -171,11 +171,69 @@ class SOPService:
         Initialize SOPService repository with SQLite persistence and thread synchronization.
         """
         self._lock = threading.RLock()
+        self._explicit_store = store is not None
         self._store = store or get_sqlite_store()
         self._sops: Dict[str, MasterSOP] = {}
         self._forks: Dict[str, SOPFork] = {}
         self._audit_service = get_audit_service()
         self._load_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._sops.clear()
+            self._forks.clear()
+            self._load_from_store()
+        return self._store
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            return {
+                "sops": [s.to_dict() for s in self._sops.values()],
+                "forks": [f.to_dict() for f in self._forks.values()],
+            }
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for item in state.get("sops", []):
+                steps = [SOPStep(**s) if isinstance(s, dict) else s for s in item.get("steps", [])]
+                sop = MasterSOP(
+                    sop_id=item["sop_id"],
+                    title=item.get("title", ""),
+                    version=item.get("version", "1.0"),
+                    category=item.get("category", ""),
+                    description=item.get("description", ""),
+                    parameters=item.get("parameters", {}),
+                    steps=steps,
+                    status=item.get("status", "draft"),
+                    created_by=item.get("created_by", "unknown"),
+                    created_at=item.get("created_at", ""),
+                    updated_at=item.get("updated_at", ""),
+                )
+                self._sops[sop.sop_id] = sop
+                store.put_entity("sop", sop.sop_id, sop.to_dict())
+            for item in state.get("forks", []):
+                step_execs = [StepExecution(**s) if isinstance(s, dict) else s for s in item.get("step_executions", [])]
+                fork = SOPFork(
+                    fork_id=item["fork_id"],
+                    sop_id=item.get("sop_id", ""),
+                    sop_version=item.get("sop_version", "1.0"),
+                    sop_title=item.get("sop_title", ""),
+                    entry_id=item.get("entry_id", ""),
+                    forked_by=item.get("forked_by", "unknown"),
+                    forked_at=item.get("forked_at", ""),
+                    locked_parameters=item.get("locked_parameters", {}),
+                    step_executions=step_execs,
+                    is_completed=item.get("is_completed", False),
+                    completed_at=item.get("completed_at"),
+                )
+                self._forks[fork.fork_id] = fork
+                store.put_entity("sop_fork", fork.fork_id, fork.to_dict())
 
     def _load_from_store(self) -> None:
         try:
@@ -219,16 +277,18 @@ class SOPService:
             logger.warning(f"Error loading SOPs/forks from SQLite: {e}")
 
     def _save_sop(self, sop: MasterSOP) -> None:
+        store = self._sync_store()
         self._sops[sop.sop_id] = sop
         try:
-            self._store.put_entity("sop", sop.sop_id, sop.to_dict())
+            store.put_entity("sop", sop.sop_id, sop.to_dict())
         except Exception as e:
             logger.warning(f"Failed to persist SOP {sop.sop_id}: {e}")
 
     def _save_fork(self, fork: SOPFork) -> None:
+        store = self._sync_store()
         self._forks[fork.fork_id] = fork
         try:
-            self._store.put_entity("sop_fork", fork.fork_id, fork.to_dict())
+            store.put_entity("sop_fork", fork.fork_id, fork.to_dict())
         except Exception as e:
             logger.warning(f"Failed to persist SOP fork {fork.fork_id}: {e}")
 
@@ -335,6 +395,7 @@ class SOPService:
         Return Type: Optional[MasterSOP]
         """
         with self._lock:
+            self._sync_store()
             return self._sops.get(sop_id)
 
     def list_sops(self, category: Optional[str] = None, status: Optional[str] = None) -> List[MasterSOP]:
@@ -346,6 +407,7 @@ class SOPService:
         Return Type: List[MasterSOP]
         """
         with self._lock:
+            self._sync_store()
             sops = list(self._sops.values())
             if category:
                 sops = [s for s in sops if s.category == category]
@@ -439,6 +501,7 @@ class SOPService:
         Return Type: Optional[SOPFork]
         """
         with self._lock:
+            self._sync_store()
             return self._forks.get(fork_id)
 
     def checkoff_step(
@@ -501,14 +564,15 @@ class SOPService:
 
         """
         with self._lock:
+            store = self._sync_store()
             for sid in list(self._sops.keys()):
                 try:
-                    self._store.delete_entity("sop", sid)
+                    store.delete_entity("sop", sid)
                 except Exception:
                     pass
             for fid in list(self._forks.keys()):
                 try:
-                    self._store.delete_entity("sop_fork", fid)
+                    store.delete_entity("sop_fork", fid)
                 except Exception:
                     pass
             self._sops.clear()

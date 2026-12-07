@@ -57,21 +57,75 @@ export class FreezerGrid {
     this.options = Object.assign({
       boxDimensions: '9x9', // '9x9' (81 wells: A1-I9) or '10x10' (100 wells: A1-J10)
       activeBoxId: 'BOX-B-07',
+      apiClient: null,
+      loadDemo: false,
       onTubeSelected: null
     }, options);
 
     // Current Active Box Topology
     this.activeBox = {
-      id: 'BOX-B-07',
-      name: 'T7 RNAP Purification & Aliquots 2026',
-      locationPath: '-80°C Cryo-Vault Alpha > Rack R-02 > Shelf S-3 > Box B-07',
+      id: this.options.activeBoxId || 'BOX-B-07',
+      name: 'Cryo Storage Box',
+      locationPath: '-80°C Cryo-Vault',
       dimensions: this.options.boxDimensions,
       tubes: new Map() // Key: coordinate like 'C4'
     };
 
-    // Populate Initial T7 RNA Polymerase Campaign Aliquots
+    if (this.options.loadDemo) {
+      this.loadDemoData();
+    } else {
+      this.render();
+    }
+  }
+
+  loadDemoData() {
+    this.activeBox.id = 'BOX-B-07';
+    this.activeBox.name = 'T7 RNAP Purification & Aliquots 2026';
+    this.activeBox.locationPath = '-80°C Cryo-Vault Alpha > Rack R-02 > Shelf S-3 > Box B-07';
     this._populateInitialTubes();
     this.render();
+  }
+
+  async hydrateFromBackend(boxId = null) {
+    if (!this.options.apiClient) return null;
+    const targetBoxId = boxId || this.activeBox.id || this.options.activeBoxId;
+    const grid = await this.options.apiClient.getBoxGrid(targetBoxId);
+    if (!grid) return null;
+
+    this.activeBox.id = grid.box_id || grid.id || targetBoxId;
+    this.activeBox.name = grid.name || grid.box_name || this.activeBox.name;
+    this.activeBox.locationPath = grid.location_path || grid.location || this.activeBox.locationPath;
+    if (grid.dimensions === '9x9' || grid.dimensions === '10x10') {
+      this.options.boxDimensions = grid.dimensions;
+      this.activeBox.dimensions = grid.dimensions;
+    }
+
+    this.activeBox.tubes.clear();
+    const rawTubes = Array.isArray(grid.tubes)
+      ? grid.tubes
+      : Object.entries(grid.slots || grid.wells || {}).map(([coord, t]) => Object.assign({ boxPosition: coord }, t));
+    for (const raw of rawTubes) {
+      if (!raw) continue;
+      const coord = raw.boxPosition || raw.slot || raw.position || raw.coord;
+      if (!coord) continue;
+      this.activeBox.tubes.set(coord, {
+        tubeId: raw.tubeId || raw.tube_id || raw.id || coord,
+        boxPosition: coord,
+        sampleName: raw.sampleName || raw.sample_name || raw.name || 'Sample',
+        sampleType: raw.sampleType || raw.sample_type || 'protein',
+        concentration: raw.concentration ?? 0,
+        concentrationUnits: raw.concentrationUnits || raw.units || 'mg/mL',
+        volumeUl: raw.volumeUl ?? raw.volume_ul ?? 0,
+        freezeThawCycles: raw.freezeThawCycles ?? raw.freeze_thaw_cycles ?? 0,
+        maxFreezeThaw: raw.maxFreezeThaw ?? raw.max_freeze_thaw ?? 5,
+        storageTemp: raw.storageTemp || raw.storage_temp || '-80°C',
+        dateStored: raw.dateStored || raw.created_at || '',
+        operator: raw.operator || '',
+        lineage: raw.lineage || null
+      });
+    }
+    this.render();
+    return grid;
   }
 
   /**
@@ -249,7 +303,28 @@ export class FreezerGrid {
 
     if (this.drawer) {
       this.displayTubeLineage(tube);
+      if (this.options.apiClient && tube.tubeId) {
+        Promise.resolve(this.options.apiClient.getTubeLineage(tube.tubeId))
+          .then((lineage) => {
+            if (lineage && typeof lineage === 'object') {
+              tube.lineage = Object.assign({}, tube.lineage || {}, lineage);
+              this.displayTubeLineage(tube);
+            }
+          })
+          .catch(() => {});
+      }
     }
+  }
+
+  _escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>"']/g, (m) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }[m]));
   }
 
   /**
@@ -269,41 +344,53 @@ export class FreezerGrid {
     }
 
     if (drawerBody) {
+      const sampleTypeEsc = this._escapeHtml((tube.sampleType || 'sample').toUpperCase());
+      const tubeIdEsc = this._escapeHtml(tube.tubeId);
+      const sampleNameEsc = this._escapeHtml(tube.sampleName);
+      const locationPathEsc = this._escapeHtml(this.activeBox.locationPath);
+      const boxPosEsc = this._escapeHtml(tube.boxPosition);
+      const concEsc = this._escapeHtml(tube.concentration);
+      const unitsEsc = this._escapeHtml(tube.concentrationUnits);
+      const volEsc = this._escapeHtml(tube.volumeUl);
+      const ftEsc = this._escapeHtml(tube.freezeThawCycles);
+      const maxFtEsc = this._escapeHtml(tube.maxFreezeThaw);
+      const tempEsc = this._escapeHtml(tube.storageTemp);
+
       drawerBody.innerHTML = `
         <div style="margin-bottom: 16px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <span class="badge badge-info" style="font-size:0.8rem;">${tube.sampleType.toUpperCase()}</span>
-            <span style="font-family:var(--font-mono); font-size:0.8rem; color:var(--text-muted);">${tube.tubeId}</span>
+            <span class="badge badge-info" style="font-size:0.8rem;">${sampleTypeEsc}</span>
+            <span style="font-family:var(--font-mono); font-size:0.8rem; color:var(--text-muted);">${tubeIdEsc}</span>
           </div>
           <div style="font-size:1.15rem; font-weight:700; color:var(--text-primary); margin-bottom:4px;">
-            ${tube.sampleName}
+            ${sampleNameEsc}
           </div>
-          <div style="font-size:0.85rem; color:var(--text-muted);">${this.activeBox.locationPath} • Well <strong>${tube.boxPosition}</strong></div>
+          <div style="font-size:0.85rem; color:var(--text-muted);">${locationPathEsc} • Well <strong>${boxPosEsc}</strong></div>
         </div>
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px;">
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
             <div style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">Concentration</div>
             <div style="font-size:1.1rem; font-weight:700; font-family:var(--font-mono); color:var(--accent);">
-              ${tube.concentration} ${tube.concentrationUnits}
+              ${concEsc} ${unitsEsc}
             </div>
           </div>
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
             <div style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">Remaining Volume</div>
             <div style="font-size:1.1rem; font-weight:700; font-family:var(--font-mono); color:var(--text-primary);">
-              ${tube.volumeUl} µL
+              ${volEsc} µL
             </div>
           </div>
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
             <div style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">Freeze-Thaw Cycles</div>
             <div style="font-size:1.1rem; font-weight:700; font-family:var(--font-mono); color:${tube.freezeThawCycles >= tube.maxFreezeThaw ? 'var(--fail)' : 'var(--pass)'};">
-              ${tube.freezeThawCycles} / ${tube.maxFreezeThaw} max
+              ${ftEsc} / ${maxFtEsc} max
             </div>
           </div>
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
             <div style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">Storage Condition</div>
             <div style="font-size:1.1rem; font-weight:700; font-family:var(--font-mono); color:var(--text-primary);">
-              ${tube.storageTemp}
+              ${tempEsc}
             </div>
           </div>
         </div>
@@ -372,8 +459,8 @@ export class FreezerGrid {
     return steps.map((s) => `
       <div class="lineage-chain-item">
         <div class="lineage-dot"></div>
-        <div style="font-size:0.8rem; font-weight:700; color:var(--text-primary);">${s.title}</div>
-        <div style="font-size:0.8rem; color:var(--text-secondary);">${s.desc}</div>
+        <div style="font-size:0.8rem; font-weight:700; color:var(--text-primary);">${this._escapeHtml(s.title)}</div>
+        <div style="font-size:0.8rem; color:var(--text-secondary);">${this._escapeHtml(s.desc)}</div>
       </div>
     `).join('');
   }
@@ -401,6 +488,33 @@ export class FreezerGrid {
    */
   storeTube(coord, tubeData) {
     this.activeBox.tubes.set(coord, tubeData);
+    this.render();
+    if (this.options.apiClient) {
+      Promise.resolve(
+        this.options.apiClient.placeTube({
+          box_id: this.activeBox.id,
+          slot: coord,
+          tube_id: tubeData.tubeId,
+          sample_name: tubeData.sampleName,
+          sample_type: tubeData.sampleType,
+          concentration: tubeData.concentration,
+          units: tubeData.concentrationUnits,
+          volume_ul: tubeData.volumeUl,
+          lineage: tubeData.lineage || {}
+        })
+      ).catch((err) => {
+        console.warn('[FreezerGrid] Failed to persist tube placement:', err);
+      });
+    }
+  }
+
+  async moveTube(tubeId, targetBoxId, targetCoord) {
+    if (this.options.apiClient) {
+      await this.options.apiClient.moveTube(tubeId, {
+        target_box_id: targetBoxId,
+        target_slot: targetCoord
+      });
+    }
     this.render();
   }
 }

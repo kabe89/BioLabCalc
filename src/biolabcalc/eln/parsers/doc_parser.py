@@ -202,13 +202,18 @@ class DocParser:
         images: List[DocumentImage] = []
         doc_title = ""
 
+        from biolabcalc.eln.parsers import _safe_zip_read, _validate_zip_member_name
+
+        running_total = [0]
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for info in zf.infolist():
+                _validate_zip_member_name(info.filename)
             namelist = zf.namelist()
 
             # 1. Extract embedded media files from word/media/
             media_files = [n for n in namelist if n.startswith("word/media/")]
             for m_path in media_files:
-                img_bytes = zf.read(m_path)
+                img_bytes = _safe_zip_read(zf, m_path, running_total=running_total)
                 fn = Path(m_path).name
                 mime = BlobStore.detect_mime_type(fn)
                 sha = BlobStore.compute_sha256(img_bytes)
@@ -223,7 +228,7 @@ class DocParser:
 
             # 2. Parse word/document.xml
             if "word/document.xml" in namelist:
-                doc_xml = zf.read("word/document.xml")
+                doc_xml = _safe_zip_read(zf, "word/document.xml", running_total=running_total)
                 root = ET.fromstring(doc_xml)
 
                 w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"

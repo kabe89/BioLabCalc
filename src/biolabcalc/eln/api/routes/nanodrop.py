@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ...services.audit_service import get_audit_service
-from ..auth import UserSession, get_auth_service
+from ...storage.sqlite_store import SQLiteStore, get_sqlite_store
+from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service
 from ..router import Router
 
 router = Router(prefix="/api/nanodrop")
@@ -55,11 +56,55 @@ class NanoDropRecord:
 
 
 class NanoDropRegistry:
-    """In-memory repository for NanoDrop spectrophotometer measurements."""
+    """SQLite-backed repository for NanoDrop spectrophotometer measurements."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
+    def __init__(self, store: Optional[SQLiteStore] = None) -> None:
+        self._lock = threading.RLock()
         self._records: Dict[str, NanoDropRecord] = {}
+        self._explicit_store = store is not None
+        self._store = store or get_sqlite_store()
+        self._reload_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._reload_from_store()
+        return self._store
+
+    def _reload_from_store(self) -> None:
+        self._records.clear()
+        try:
+            for item in self._store.list_entities("nanodrop_record"):
+                rec = NanoDropRecord(**item)
+                self._records[rec.record_id] = rec
+        except Exception:
+            pass
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            return {"records": [r.to_dict() for r in self._records.values()]}
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for item in state.get("records", []):
+                rec = NanoDropRecord(**item)
+                self._records[rec.record_id] = rec
+                store.put_entity("nanodrop_record", rec.record_id, rec.to_dict())
+
+    def clear_for_testing(self) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for rid in list(self._records.keys()):
+                try:
+                    store.delete_entity("nanodrop_record", rid)
+                except Exception:
+                    pass
+            self._records.clear()
 
     def record_measurement(
         self,
@@ -78,6 +123,7 @@ class NanoDropRegistry:
     ) -> NanoDropRecord:
         """Process and persist a spectrophotometer measurement."""
         with self._lock:
+            store = self._sync_store()
             record_id = f"ND-{uuid.uuid4().hex[:8].upper()}"
             now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -143,6 +189,7 @@ class NanoDropRegistry:
                 recorded_at=now_iso,
             )
             self._records[record_id] = record
+            store.put_entity("nanodrop_record", record_id, record.to_dict())
 
             audit_service.record_event(
                 entity_type="nanodrop",
@@ -158,11 +205,13 @@ class NanoDropRegistry:
     def get_record(self, record_id: str) -> Optional[NanoDropRecord]:
         """Lookup record by ID."""
         with self._lock:
+            self._sync_store()
             return self._records.get(record_id)
 
     def list_records(self) -> List[NanoDropRecord]:
         """List all measurements."""
         with self._lock:
+            self._sync_store()
             return list(self._records.values())
 
 
@@ -170,6 +219,7 @@ _nanodrop_registry = NanoDropRegistry()
 
 
 @router.post("/record")
+@auth_service.require_permission(PERM_ENTRY_CREATE)
 def record_absorbance(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """
     Record NanoDrop microvolume absorbance readings and calculate concentration and purity ratios.

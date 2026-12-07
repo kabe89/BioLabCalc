@@ -133,6 +133,7 @@ def get_sop_fork(fork_id: str, current_user: Optional[UserSession] = None) -> Di
 
 
 @router.post("/forks/{fork_id}/checkoff")
+@auth_service.require_permission(PERM_SOP_FORK)
 def checkoff_step(fork_id: str, payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """
     Checkoff an instantiated SOP step with actual duration and deviation notes.
