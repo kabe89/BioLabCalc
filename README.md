@@ -8,7 +8,7 @@
 [![Conda Environment](https://img.shields.io/badge/conda-environment.yml-green.svg)](environment.yml)
 [![Security: CodeQL](https://img.shields.io/badge/security-CodeQL%20passed-success.svg)](https://github.com/kabe89/BioLabCalc/security)
 [![Wiki: 24 Guides](https://img.shields.io/badge/wiki-24%20guides-blue.svg)](https://github.com/kabe89/BioLabCalc/wiki)
-[![Tests](https://img.shields.io/badge/tests-877%20passed-brightgreen.svg)](#-running-tests)
+[![Tests](https://img.shields.io/badge/tests-878%20passed-brightgreen.svg)](#-running-tests)
 [![PyPI Downloads](https://img.shields.io/pypi/dm/biolabcalc.svg)](https://pypi.org/project/biolabcalc/)
 [![Total Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
 [![Unique Cloners](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/unique_cloners.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
@@ -842,10 +842,10 @@ pytest tests/
 ```
 
 ```text
-======================= 877 passed, 6 skipped in 3.35s =======================
+======================= 878 passed, 6 skipped in 3.35s =======================
 ```
 
-All 877 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
+All 878 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
 
 ```bash
 # Run Git Security & PII Compliance Audit

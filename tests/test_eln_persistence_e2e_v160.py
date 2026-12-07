@@ -296,6 +296,48 @@ class TestELNPersistenceE2EV160(unittest.TestCase):
                 os.environ["BIOLABCALC_STORAGE_DIR"] = old
                 reset_sqlite_store()
 
+    def test_launch_eln_server_waits_for_uvicorn_socket_readiness(self) -> None:
+        import http.server
+        import socket
+        import time
+        import types
+
+        holder: Dict[str, Any] = {}
+
+        def _fake_uvicorn_run(app: Any, host: str = "127.0.0.1", port: int = 0, log_level: str = "warning") -> None:
+            time.sleep(0.08)
+
+            class _OkHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"status":"healthy"}')
+
+                def log_message(self, format: str, *args: Any) -> None:
+                    pass
+
+            srv = http.server.ThreadingHTTPServer((host, port), _OkHandler)
+            holder["srv"] = srv
+            srv.serve_forever()
+
+        fake_uvicorn = types.ModuleType("uvicorn")
+        fake_uvicorn.run = _fake_uvicorn_run  # type: ignore[attr-defined]
+        old_uvicorn = sys.modules.get("uvicorn")
+        sys.modules["uvicorn"] = fake_uvicorn
+        try:
+            url = launch_eln_server(host="127.0.0.1", port=0, open_browser=False, blocking=False, quiet=True)
+            host_port = url.replace("http://", "").split(":")
+            with socket.create_connection((host_port[0], int(host_port[1])), timeout=1.0):
+                pass
+        finally:
+            if "srv" in holder:
+                holder["srv"].shutdown()
+                holder["srv"].server_close()
+            if old_uvicorn is None:
+                sys.modules.pop("uvicorn", None)
+            else:
+                sys.modules["uvicorn"] = old_uvicorn
+
 
 if __name__ == "__main__":
     unittest.main()

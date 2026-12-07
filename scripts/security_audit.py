@@ -54,8 +54,8 @@ BENIGN_PATHS = (
 
 SECRET_PATTERNS = [
     (r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----", "Private cryptographic key"),
-    (r"\bghp_[A-Za-z0-9_]{36,}\b", "GitHub Personal Access Token"),
-    (r"\bgithub_pat_[A-Za-z0-9_]{60,}\b", "GitHub Fine-Grained Personal Access Token"),
+    (r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b", "GitHub Token (ghp/gho/ghu/ghs/ghr)"),
+    (r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "GitHub Fine-Grained Personal Access Token"),
     (r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b", "AWS Access Key ID"),
     (r"(?:api[_-]?key|auth[_-]?token|secret[_-]?key)\s*[:=]\s*['\"][A-Za-z0-9_\-\.]{24,}['\"]", "Hardcoded API/Auth Token"),
 ]
@@ -206,6 +206,51 @@ def check_tracked_files() -> List[str]:
     return errors
 
 
+def check_database_files() -> List[str]:
+    """Scan local SQLite databases (excluding IDE indices) for embedded GitHub tokens or secrets."""
+    import sqlite3
+
+    errors: List[str] = []
+    excluded_parts = {".git", ".vs", "__pycache__", ".venv", "dist", "build"}
+    for path in REPO_ROOT.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in (".db", ".sqlite", ".sqlite3", ".db3"):
+            continue
+        if any(part in excluded_parts for part in path.parts):
+            continue
+        rel_path = path.relative_to(REPO_ROOT)
+        try:
+            raw_bytes = path.read_bytes()
+        except OSError:
+            continue
+        raw_text = raw_bytes.decode("utf-8", errors="ignore")
+        for pattern, desc in SECRET_PATTERNS:
+            if re.search(pattern, raw_text, re.IGNORECASE):
+                errors.append(f"{rel_path}: {desc} detected inside database file (redacted)")
+        try:
+            conn = sqlite3.connect(str(path))
+            try:
+                tables = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                ]
+                for tbl in tables:
+                    safe_tbl = tbl.replace('"', '""')
+                    for row in conn.execute(f'SELECT * FROM "{safe_tbl}"').fetchall():
+                        row_str = repr(row)
+                        for pattern, desc in SECRET_PATTERNS:
+                            if re.search(pattern, row_str, re.IGNORECASE):
+                                errors.append(
+                                    f"{rel_path} (table {tbl}): {desc} detected in database row (redacted)"
+                                )
+            finally:
+                conn.close()
+        except Exception:
+            pass
+    return errors
+
+
 def main() -> None:
     import argparse
     parser = argparse.ArgumentParser(description="Git Security & PII Compliance Auditor")
@@ -221,6 +266,7 @@ def main() -> None:
     config_errors, actions = check_and_shore_up_git_config(auto_fix=auto_fix)
     unpushed_errors = check_unpushed_commits()
     tracked_errors = check_tracked_files()
+    db_errors = check_database_files()
 
     if actions:
         print("[*] Security Hardening Actions Applied:")
@@ -242,7 +288,12 @@ def main() -> None:
         for err in tracked_errors:
             print(f"    - {err}")
 
-    all_errors = config_errors + unpushed_errors + tracked_errors
+    if db_errors:
+        print("[!] Database Secret Violations:")
+        for err in db_errors:
+            print(f"    - {err}")
+
+    all_errors = config_errors + unpushed_errors + tracked_errors + db_errors
 
     if all_errors:
         print("======================================================================")
