@@ -14,15 +14,34 @@ import json
 import logging
 import os
 import urllib.parse
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .auth import AuthorizationError, UserSession, get_auth_service
-from .router import Router
+from .router import Route, Router
 from .routes import ALL_ROUTERS
-from .websocket_manager import get_websocket_manager
+from .websocket_manager import get_websocket_manager, validate_websocket_origin
+
+try:
+    from ... import __version__ as _PACKAGE_VERSION
+except ImportError:
+    _PACKAGE_VERSION = "1.5.0"
 
 logger = logging.getLogger("biolabcalc.eln.api")
+
+
+class _ASGIWebSocketAdapter:
+    """Adapter exposing send_json()/send_text() over an ASGI websocket send callable."""
+
+    def __init__(self, send: Callable) -> None:
+        self._send = send
+
+    async def send_json(self, data: Dict[str, Any]) -> None:
+        await self._send({"type": "websocket.send", "text": json.dumps(data, default=str)})
+
+    async def send_text(self, text: str) -> None:
+        await self._send({"type": "websocket.send", "text": text})
 
 
 class ASGIApplication:
@@ -36,7 +55,7 @@ class ASGIApplication:
     def __init__(
         self,
         title: str = "BioLabCalc ELN & LIMS Pipeline API",
-        version: str = "1.0.0",
+        version: Optional[str] = None,
         static_dir: Optional[str] = None,
         templates_dir: Optional[str] = None,
     ) -> None:
@@ -44,12 +63,12 @@ class ASGIApplication:
         Initialize ASGI application.
 
         Parameter title (str): API title.
-        Parameter version (str): Semantic version.
+        Parameter version (Optional[str]): Semantic version (defaults to biolabcalc.__version__).
         Parameter static_dir (Optional[str]): Optional static directory to serve assets from.
         Parameter templates_dir (Optional[str]): Optional templates directory containing index.html.
         """
         self.title = title
-        self.version = version
+        self.version = version or _PACKAGE_VERSION
         self.static_dir = static_dir
         self.templates_dir = templates_dir
         self.router = Router()
@@ -59,6 +78,20 @@ class ASGIApplication:
         # Mount all route handlers
         for sub_router in ALL_ROUTERS:
             self.router.include_router(sub_router)
+
+        # Cleanly expose /api/v1/<resource> aliases for /api/<resource> routes (and vice-versa)
+        existing_routes = {(r.method, r.path_pattern) for r in self.router.routes}
+        for r in list(self.router.routes):
+            if r.path_pattern.startswith("/api/") and not r.path_pattern.startswith("/api/v1/"):
+                v1_path = "/api/v1/" + r.path_pattern[len("/api/"):]
+                if (r.method, v1_path) not in existing_routes:
+                    self.router.routes.append(Route(method=r.method, path_pattern=v1_path, handler=r.handler))
+                    existing_routes.add((r.method, v1_path))
+            elif r.path_pattern.startswith("/api/v1/"):
+                legacy_path = "/api/" + r.path_pattern[len("/api/v1/"):]
+                if (r.method, legacy_path) not in existing_routes:
+                    self.router.routes.append(Route(method=r.method, path_pattern=legacy_path, handler=r.handler))
+                    existing_routes.add((r.method, legacy_path))
 
         # Root index endpoint
         @self.router.get("/")
@@ -139,8 +172,9 @@ class ASGIApplication:
         auth_header = req_headers.get("authorization")
         try:
             current_user = self.auth_service.authenticate_token(auth_header)
-        except Exception:
-            current_user = None
+        except AuthorizationError as ae:
+            err = {"status": "error", "message": str(ae)}
+            return {"status_code": 401, "json": err, "body": json.dumps(err).encode("utf-8")}
 
         matched_route: Optional[Tuple[Callable, Dict[str, str]]] = None
         for r in self.router.routes:
@@ -200,8 +234,13 @@ class ASGIApplication:
             err = {"status": "error", "message": str(ae)}
             return {"status_code": 403, "json": err, "body": json.dumps(err).encode("utf-8")}
         except KeyError as ke:
-            err = {"status": "error", "message": str(ke)}
-            return {"status_code": 404, "json": err, "body": json.dumps(err).encode("utf-8")}
+            ke_msg = str(ke)
+            lower_msg = ke_msg.lower()
+            if "not found" in lower_msg or "does not exist" in lower_msg:
+                err = {"status": "error", "message": ke_msg}
+                return {"status_code": 404, "json": err, "body": json.dumps(err).encode("utf-8")}
+            err = {"status": "error", "message": f"Missing required field: {ke_msg}"}
+            return {"status_code": 400, "json": err, "body": json.dumps(err).encode("utf-8")}
         except ValueError as ve:
             err = {"status": "error", "message": str(ve)}
             return {"status_code": 400, "json": err, "body": json.dumps(err).encode("utf-8")}
@@ -283,13 +322,21 @@ class ASGIApplication:
         await self._send_json_response(send, res["status_code"], res["json"])
 
     async def _handle_websocket(self, scope: Dict[str, Any], receive: Callable, send: Callable) -> None:
-        """Dispatch WebSocket connection."""
+        """Dispatch WebSocket connection with Origin validation and unique client IDs."""
+        headers_raw = scope.get("headers", [])
+        headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in headers_raw}
+        if not validate_websocket_origin(headers.get("origin"), headers.get("host")):
+            await send({"type": "websocket.close", "code": 4003})
+            return
+
         path = scope.get("path", "/ws")
-        client_id = path.split("/")[-1] if path not in ("/ws", "/ws/") else f"client-{id(scope)}"
+        base_id = path.rstrip("/").split("/")[-1] if path not in ("/ws", "/ws/", "") else "client"
+        client_id = f"{base_id}-{uuid.uuid4().hex}"
 
         # Accept connection
         await send({"type": "websocket.accept"})
-        conn = self.ws_manager.connect(client_id=client_id)
+        adapter = _ASGIWebSocketAdapter(send)
+        conn = self.ws_manager.connect(client_id=client_id, websocket=adapter)
 
         try:
             while True:
@@ -306,16 +353,11 @@ class ASGIApplication:
                             topic = data.get("topic")
                             if action == "subscribe" and topic:
                                 self.ws_manager.subscribe(client_id, topic)
-                                await send(
-                                    {
-                                        "type": "websocket.send",
-                                        "text": json.dumps({"event": "SUBSCRIBED", "topic": topic}),
-                                    }
-                                )
+                                await conn.send_json({"event": "SUBSCRIBED", "topic": topic, "client_id": client_id})
                             elif action == "unsubscribe" and topic:
                                 self.ws_manager.unsubscribe(client_id, topic)
                             elif action == "ping":
-                                await send({"type": "websocket.send", "text": json.dumps({"event": "PONG"})})
+                                await conn.send_json({"event": "PONG"})
                         except Exception as e:
                             logger.warning(f"Error handling WebSocket message: {e}")
         finally:
@@ -413,7 +455,7 @@ class TestClient:
         Parameter headers (Optional[Dict[str, str]]): HTTP headers.
         Return Type: Dict[str, Any]
         """
-        print(f"[DEBUG] Inside async_request for {method} {path}", flush=True)
+        logger.debug("Inside async_request for %s %s", method, path)
         req_headers = headers or {}
         body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else b""
         if payload is not None and "content-type" not in [k.lower() for k in req_headers]:
@@ -497,7 +539,7 @@ class TestClient:
 
 def create_app(
     title: str = "BioLabCalc ELN & LIMS Pipeline",
-    version: str = "1.0.0",
+    version: Optional[str] = None,
     static_dir: Optional[str] = None,
     templates_dir: Optional[str] = None,
 ) -> ASGIApplication:
@@ -505,9 +547,9 @@ def create_app(
     Factory function creating and configuring the ELN & LIMS ASGI application.
 
     Parameter title (str): Application title.
-    Parameter version (str): Application version.
+    Parameter version (Optional[str]): Application version (defaults to biolabcalc.__version__).
     Parameter static_dir (Optional[str]): Path to static assets.
     Parameter templates_dir (Optional[str]): Path to HTML templates.
     Return Type: ASGIApplication
     """
-    return ASGIApplication(title=title, version=version, static_dir=static_dir, templates_dir=templates_dir)
+    return ASGIApplication(title=title, version=version or _PACKAGE_VERSION, static_dir=static_dir, templates_dir=templates_dir)

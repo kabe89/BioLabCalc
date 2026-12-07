@@ -134,10 +134,50 @@ class CampaignService:
         Initialize CampaignService with SQLite persistence and thread synchronization.
         """
         self._lock = threading.RLock()
+        self._explicit_store = store is not None
         self._store = store or get_sqlite_store()
         self._campaigns: Dict[str, Campaign] = {}
         self._audit_service = get_audit_service()
         self._load_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._campaigns.clear()
+            self._load_from_store()
+        return self._store
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            return {"campaigns": [c.to_dict() for c in self._campaigns.values()]}
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for item in state.get("campaigns", []):
+                entries = [DailyEntry(**e) if isinstance(e, dict) else e for e in item.get("daily_entries", [])]
+                y_data = item.get("yields", {})
+                y_obj = CampaignYields(**y_data) if isinstance(y_data, dict) else CampaignYields()
+                cmp_obj = Campaign(
+                    campaign_id=item["campaign_id"],
+                    title=item.get("title", ""),
+                    description=item.get("description", ""),
+                    construct_id=item.get("construct_id", ""),
+                    status=item.get("status", "planned"),
+                    created_by=item.get("created_by", "unknown"),
+                    created_at=item.get("created_at", ""),
+                    start_date=item.get("start_date"),
+                    completion_date=item.get("completion_date"),
+                    target_organism=item.get("target_organism", "E. coli BL21(DE3)"),
+                    daily_entries=entries,
+                    yields=y_obj,
+                )
+                self._campaigns[cmp_obj.campaign_id] = cmp_obj
+                store.put_entity("campaign", cmp_obj.campaign_id, cmp_obj.to_dict())
 
     def _load_from_store(self) -> None:
         try:
@@ -170,9 +210,10 @@ class CampaignService:
             logger.warning(f"Error restoring campaigns from SQLite: {e}")
 
     def _save_campaign(self, campaign: Campaign) -> None:
+        store = self._sync_store()
         self._campaigns[campaign.campaign_id] = campaign
         try:
-            self._store.put_entity("campaign", campaign.campaign_id, campaign.to_dict())
+            store.put_entity("campaign", campaign.campaign_id, campaign.to_dict())
         except Exception as e:
             logger.warning(f"Error persisting campaign {campaign.campaign_id}: {e}")
 
@@ -233,6 +274,7 @@ class CampaignService:
         Return Type: Optional[Campaign]
         """
         with self._lock:
+            self._sync_store()
             return self._campaigns.get(campaign_id)
 
     def list_campaigns(self, status: Optional[str] = None) -> List[Campaign]:
@@ -243,6 +285,7 @@ class CampaignService:
         Return Type: List[Campaign]
         """
         with self._lock:
+            self._sync_store()
             campaigns = list(self._campaigns.values())
             if status is not None:
                 campaigns = [c for c in campaigns if c.status == status]
@@ -678,9 +721,10 @@ class CampaignService:
 
         """
         with self._lock:
+            store = self._sync_store()
             for cid in list(self._campaigns.keys()):
                 try:
-                    self._store.delete_entity("campaign", cid)
+                    store.delete_entity("campaign", cid)
                 except Exception:
                     pass
             self._campaigns.clear()

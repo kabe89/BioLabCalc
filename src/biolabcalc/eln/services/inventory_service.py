@@ -22,6 +22,7 @@ from .audit_service import get_audit_service
 from .campaign_service import get_campaign_service
 from .fplc_service import get_fplc_service
 from .sequence_service import get_sequence_service
+from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
 
 
 @dataclass
@@ -138,10 +139,9 @@ class InventoryService:
     slot occupancy collision checks, audited tube movements, and graph-based lineage resolution.
     """
 
-    def __init__(self, storage_path: Optional[str] = None) -> None:
+    def __init__(self, storage_path: Optional[str] = None, store: Optional[SQLiteStore] = None) -> None:
         """
-        Initialize inventory service repositories, seed baseline spatial infrastructure,
-        and optionally restore persisted state.
+        Initialize inventory service with SQLite persistence, restoring or seeding spatial infrastructure.
         """
         self._lock = threading.RLock()
         self._rooms: Dict[str, Room] = {}
@@ -154,12 +154,62 @@ class InventoryService:
         self._fplc_service = get_fplc_service()
         self._sequence_service = get_sequence_service()
         self._storage_path = storage_path or os.environ.get("BIOLABCALC_INVENTORY_STORE")
+        self._explicit_store = store is not None
+        self._store = store or get_sqlite_store()
+        self._reload_from_store()
 
-        loaded = False
         if self._storage_path and os.path.exists(self._storage_path):
-            loaded = self.load_state(self._storage_path)
-        if not loaded:
+            self.load_state(self._storage_path)
+        elif not self._rooms and not self._boxes and not self._tubes:
             self._seed_standard_freezer_infrastructure()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._reload_from_store()
+            if not self._rooms and not self._boxes and not self._tubes:
+                self._seed_standard_freezer_infrastructure()
+        return self._store
+
+    def _reload_from_store(self) -> None:
+        self._rooms.clear()
+        self._units.clear()
+        self._racks.clear()
+        self._boxes.clear()
+        self._tubes.clear()
+        try:
+            for r_data in self._store.list_entities("inventory_room"):
+                r = Room(**r_data)
+                self._rooms[r.room_id] = r
+            for u_data in self._store.list_entities("inventory_unit"):
+                u = StorageUnit(**u_data)
+                self._units[u.unit_id] = u
+            for rk_data in self._store.list_entities("inventory_rack"):
+                rk = Rack(**rk_data)
+                self._racks[rk.rack_id] = rk
+            for b_data in self._store.list_entities("inventory_box"):
+                b = Box(**b_data)
+                self._boxes[b.box_id] = b
+            for t_data in self._store.list_entities("inventory_tube"):
+                t = Tube(**t_data)
+                self._tubes[t.tube_id] = t
+        except Exception:
+            pass
+
+    def _persist_all_to_store(self) -> None:
+        for r in self._rooms.values():
+            self._store.put_entity("inventory_room", r.room_id, r.to_dict())
+        for u in self._units.values():
+            self._store.put_entity("inventory_unit", u.unit_id, u.to_dict())
+        for rk in self._racks.values():
+            self._store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
+        for b in self._boxes.values():
+            self._store.put_entity("inventory_box", b.box_id, b.to_dict())
+        for t in self._tubes.values():
+            self._store.put_entity("inventory_tube", t.tube_id, t.to_dict())
 
     def _auto_save(self) -> None:
         if self._storage_path:
@@ -167,6 +217,7 @@ class InventoryService:
 
     def export_state_dict(self) -> Dict[str, Any]:
         with self._lock:
+            self._sync_store()
             return {
                 "rooms": [r.to_dict() for r in self._rooms.values()],
                 "units": [u.to_dict() for u in self._units.values()],
@@ -177,16 +228,27 @@ class InventoryService:
 
     def import_state_dict(self, state: Dict[str, Any]) -> None:
         with self._lock:
+            store = self._sync_store()
             for r_data in state.get("rooms", []):
-                self._rooms[r_data["room_id"]] = Room(**r_data)
+                r = Room(**r_data)
+                self._rooms[r.room_id] = r
+                store.put_entity("inventory_room", r.room_id, r.to_dict())
             for u_data in state.get("units", []):
-                self._units[u_data["unit_id"]] = StorageUnit(**u_data)
+                u = StorageUnit(**u_data)
+                self._units[u.unit_id] = u
+                store.put_entity("inventory_unit", u.unit_id, u.to_dict())
             for rk_data in state.get("racks", []):
-                self._racks[rk_data["rack_id"]] = Rack(**rk_data)
+                rk = Rack(**rk_data)
+                self._racks[rk.rack_id] = rk
+                store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
             for b_data in state.get("boxes", []):
-                self._boxes[b_data["box_id"]] = Box(**b_data)
+                b = Box(**b_data)
+                self._boxes[b.box_id] = b
+                store.put_entity("inventory_box", b.box_id, b.to_dict())
             for t_data in state.get("tubes", []):
-                self._tubes[t_data["tube_id"]] = Tube(**t_data)
+                t = Tube(**t_data)
+                self._tubes[t.tube_id] = t
+                store.put_entity("inventory_tube", t.tube_id, t.to_dict())
 
     def save_state(self, filepath: Optional[str] = None) -> str:
         """Persist inventory state atomically to disk."""
@@ -273,6 +335,7 @@ class InventoryService:
             updated_at=now_iso,
         )
         self._tubes[tube.tube_id] = tube
+        self._persist_all_to_store()
 
     # -------------------------------------------------------------------------
     # SPATIAL HIERARCHY NAVIGATION
@@ -281,31 +344,37 @@ class InventoryService:
     def create_room(self, name: str, building: str, floor: str) -> Room:
         """Create a room."""
         with self._lock:
+            store = self._sync_store()
             room_id = f"ROOM-{uuid.uuid4().hex[:6].upper()}"
             room = Room(room_id=room_id, name=name, building=building, floor=floor)
             self._rooms[room_id] = room
+            store.put_entity("inventory_room", room_id, room.to_dict())
             self._auto_save()
             return room
 
     def create_storage_unit(self, room_id: str, name: str, unit_type: str, model_number: str = "") -> StorageUnit:
         """Create a storage unit (-80C, -20C, 4C, LN2)."""
         with self._lock:
+            store = self._sync_store()
             if room_id not in self._rooms:
                 raise KeyError(f"Room '{room_id}' not found.")
             unit_id = f"UNIT-{uuid.uuid4().hex[:6].upper()}"
             unit = StorageUnit(unit_id=unit_id, room_id=room_id, name=name, unit_type=unit_type, model_number=model_number)
             self._units[unit_id] = unit
+            store.put_entity("inventory_unit", unit_id, unit.to_dict())
             self._auto_save()
             return unit
 
     def create_rack(self, unit_id: str, name: str, shelf_level: int = 1) -> Rack:
         """Create a rack/shelf."""
         with self._lock:
+            store = self._sync_store()
             if unit_id not in self._units:
                 raise KeyError(f"Storage unit '{unit_id}' not found.")
             rack_id = f"RACK-{uuid.uuid4().hex[:6].upper()}"
             rack = Rack(rack_id=rack_id, unit_id=unit_id, name=name, shelf_level=shelf_level)
             self._racks[rack_id] = rack
+            store.put_entity("inventory_rack", rack_id, rack.to_dict())
             self._auto_save()
             return rack
 
@@ -326,6 +395,7 @@ class InventoryService:
         Return Type: Box
         """
         with self._lock:
+            store = self._sync_store()
             if rack_id not in self._racks:
                 raise KeyError(f"Rack '{rack_id}' not found.")
 
@@ -342,6 +412,7 @@ class InventoryService:
                 temperature_target=temperature_target,
             )
             self._boxes[box_id] = box
+            store.put_entity("inventory_box", box_id, box.to_dict())
             self._auto_save()
             return box
 
@@ -352,6 +423,7 @@ class InventoryService:
         Return Type: List[Dict[str, Any]]
         """
         with self._lock:
+            self._sync_store()
             hierarchy: List[Dict[str, Any]] = []
             for room in self._rooms.values():
                 r_dict = room.to_dict()
@@ -401,6 +473,7 @@ class InventoryService:
         Return Type: Dict[str, Any]
         """
         with self._lock:
+            self._sync_store()
             box = self._boxes.get(box_id)
             if not box:
                 raise KeyError(f"Box '{box_id}' not found.")
@@ -492,6 +565,7 @@ class InventoryService:
         Return Type: Tube
         """
         with self._lock:
+            store = self._sync_store()
             box = self._boxes.get(box_id)
             if not box:
                 raise KeyError(f"Box '{box_id}' not found.")
@@ -528,6 +602,7 @@ class InventoryService:
                 updated_at=now_iso,
             )
             self._tubes[tube_id] = tube
+            store.put_entity("inventory_tube", tube_id, tube.to_dict())
 
             self._audit_service.record_event(
                 entity_type="tube",
@@ -560,6 +635,7 @@ class InventoryService:
         Return Type: Dict[str, Any]
         """
         with self._lock:
+            store = self._sync_store()
             tube = self._tubes.get(tube_id)
             if not tube:
                 raise KeyError(f"Tube '{tube_id}' not found.")
@@ -587,6 +663,7 @@ class InventoryService:
             tube.box_id = target_box_id
             tube.slot = norm_slot
             tube.updated_at = datetime.now(timezone.utc).isoformat()
+            store.put_entity("inventory_tube", tube_id, tube.to_dict())
 
             audit_evt = self._audit_service.record_event(
                 entity_type="tube",
@@ -635,6 +712,7 @@ class InventoryService:
         Return Type: Dict[str, Any]
         """
         with self._lock:
+            self._sync_store()
             tube = self._tubes.get(tube_id)
             if not tube:
                 raise KeyError(f"Tube '{tube_id}' not found.")
@@ -702,11 +780,23 @@ class InventoryService:
     def get_tube(self, tube_id: str) -> Optional[Tube]:
         """Retrieve tube by ID."""
         with self._lock:
+            self._sync_store()
             return self._tubes.get(tube_id)
 
     def clear_for_testing(self) -> None:
         """Reset internal inventory state."""
         with self._lock:
+            store = self._sync_store()
+            for eid in list(self._rooms.keys()):
+                store.delete_entity("inventory_room", eid)
+            for eid in list(self._units.keys()):
+                store.delete_entity("inventory_unit", eid)
+            for eid in list(self._racks.keys()):
+                store.delete_entity("inventory_rack", eid)
+            for eid in list(self._boxes.keys()):
+                store.delete_entity("inventory_box", eid)
+            for eid in list(self._tubes.keys()):
+                store.delete_entity("inventory_tube", eid)
             self._rooms.clear()
             self._units.clear()
             self._racks.clear()

@@ -332,13 +332,19 @@ class NanoDropParser:
         Unpacks OpenXML archive and parses shared strings and worksheet XML directly,
         handling sparse rows without column index misalignment.
         """
+        from biolabcalc.eln.parsers import _safe_zip_read, _validate_zip_member_name
+
         samples: List[NanoDropSample] = []
+        running_total = [0]
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                for info in zf.infolist():
+                    _validate_zip_member_name(info.filename)
                 # 1. Read shared strings
                 shared_strings: List[str] = []
                 if "xl/sharedStrings.xml" in zf.namelist():
-                    tree = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                    ss_bytes = _safe_zip_read(zf, "xl/sharedStrings.xml", running_total=running_total)
+                    tree = ET.fromstring(ss_bytes)
                     for si in tree.findall("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}si"):
                         t = si.find("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")
                         shared_strings.append(t.text if t is not None and t.text else "")
@@ -347,7 +353,7 @@ class NanoDropParser:
                 sheet_xml = None
                 for n in zf.namelist():
                     if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"):
-                        sheet_xml = zf.read(n)
+                        sheet_xml = _safe_zip_read(zf, n, running_total=running_total)
                         break
 
                 if sheet_xml:
@@ -376,6 +382,8 @@ class NanoDropParser:
                     # Convert rows_data to TSV and parse
                     tsv_str = "\n".join(["\t".join(r) for r in rows_data])
                     return cls._parse_text(tsv_str.encode("utf-8"), format_hint="XLSX")
+        except ValueError:
+            raise
         except Exception:
             pass
 

@@ -41,6 +41,8 @@ export class OCRCorrector {
 
     this.options = Object.assign({
       rawText: '',
+      apiClient: null,
+      fileId: null,
       onTokenResolved: null,
       onAllResolved: null
     }, options);
@@ -48,10 +50,44 @@ export class OCRCorrector {
     // Parsed Tokens Registry
     this.tokens = new Map();
     this.activePopoverEl = null;
+    this._onDocumentClick = (e) => {
+      if (this.activePopoverEl && !this.activePopoverEl.contains(e.target)) {
+        this._closeActivePopover();
+      }
+    };
+    this._docClickBound = false;
+    this._bindGlobalDocumentClick();
 
     if (this.options.rawText) {
       this.loadText(this.options.rawText);
     }
+  }
+
+  _bindGlobalDocumentClick() {
+    if (!this._docClickBound && typeof document !== 'undefined') {
+      document.addEventListener('click', this._onDocumentClick);
+      this._docClickBound = true;
+    }
+  }
+
+  destroy() {
+    this._closeActivePopover();
+    if (this._docClickBound && typeof document !== 'undefined') {
+      document.removeEventListener('click', this._onDocumentClick);
+      this._docClickBound = false;
+    }
+  }
+
+  async hydrateFromBackend(fileId = null) {
+    const targetFileId = fileId || this.options.fileId;
+    if (!this.options.apiClient || !targetFileId) return null;
+    this.options.fileId = targetFileId;
+    const data = await this.options.apiClient.getFile(targetFileId);
+    const content = (data && (data.raw_markdown || data.markdown || data.raw_text || data.content)) || '';
+    if (content) {
+      this.loadText(content);
+    }
+    return data;
   }
 
   /**
@@ -108,7 +144,7 @@ export class OCRCorrector {
       this.tokens.set(id, token);
 
       const confPct = Math.round(conf * 100);
-      html += `<span class="uncertain-tag-pill" data-token-id="${id}" title="Click to review OCR transcription">
+      html += `<span class="uncertain-tag-pill" data-token-id="${this._escapeHtml(id)}" title="Click to review OCR transcription">
         <span class="token-val">${this._escapeHtml(text)}</span>
         <span class="uncertain-conf-badge">${confPct}%</span>
       </span>`;
@@ -141,13 +177,6 @@ export class OCRCorrector {
         }
       });
     });
-
-    // Close popover when clicking anywhere else
-    document.addEventListener('click', (e) => {
-      if (this.activePopoverEl && !this.activePopoverEl.contains(e.target)) {
-        this._closeActivePopover();
-      }
-    });
   }
 
   /**
@@ -177,7 +206,7 @@ export class OCRCorrector {
       <!-- Simulated Bounding Box Source Snippet -->
       <div class="ocr-crop-snippet-box">
         <div style="font-family:'Courier New', monospace; font-size:1.1rem; font-weight:700; color:#38bdf8; letter-spacing:1px; background:#020617; padding:4px 12px; border-radius:4px; border:1px solid #1e293b;">
-          ${token.text}
+          ${this._escapeHtml(token.text)}
         </div>
       </div>
 
@@ -292,6 +321,17 @@ export class OCRCorrector {
 
     if (typeof this.options.onTokenResolved === 'function') {
       this.options.onTokenResolved(token);
+    }
+
+    if (this.options.apiClient && this.options.fileId) {
+      Promise.resolve(
+        this.options.apiClient.correctOcrToken(this.options.fileId, {
+          token_id: tokenId,
+          corrected_value: resolvedValue
+        })
+      ).catch((err) => {
+        console.warn('[OCRCorrector] Failed to persist OCR token:', err);
+      });
     }
 
     // Check if all tokens are resolved

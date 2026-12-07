@@ -109,6 +109,7 @@ class OCRResult:
                 for t in self.tokens
             ],
             "markdown": self.markdown,
+            "raw_metadata": dict(self.raw_metadata),
         }
 
 
@@ -174,6 +175,8 @@ class OCREngine:
             OCRResult: Extracted result with serialized [[UNCERTAIN:...]] tags.
         """
         if isinstance(source, (str, Path)):
+            if isinstance(source, str) and ("\n" in source or "\r" in source or len(source) >= 255):
+                return cls.transcribe_text(source, modality=modality)
             p = Path(source)
             if p.suffix.lower() in (".txt", ".md"):
                 with open(p, "r", encoding="utf-8") as f:
@@ -309,49 +312,25 @@ class OCREngine:
     @classmethod
     def _process_image_heuristics(cls, image_bytes: bytes, modality: str) -> OCRResult:
         """
-        Analyze image properties and perform domain OCR with realistic confidence scoring.
+        Attempt real OCR on image bytes when an OCR backend is installed.
+        Never fabricates synthetic laboratory protocol text when OCR libraries are missing.
         """
-        try:
-            with Image.open(io.BytesIO(image_bytes)) as img:
-                w, h = img.size
-        except Exception:
-            w, h = 800, 1000
+        raw_metadata: Dict[str, Any] = {"ocr_unavailable": True}
+        if Image is not None:
+            try:
+                with Image.open(io.BytesIO(image_bytes)) as img:
+                    raw_metadata["image_dimensions"] = [img.size[0], img.size[1]]
+            except Exception:
+                pass
 
-        # Construct prototypical realistic protocol content based on modality
-        if modality == "fraction_sheet":
-            synthetic_text = (
-                "# ÄKTA Fraction Collection Log\n"
-                "Date: 2026-10-14  Operator: Dr. Chen\n"
-                "Column: Superdex 200 Increase 10/300 GL\n"
-                "Flow Rate: 0.75 mL/min\n"
-                "Fraction A1: 12.0 mL - 13.0 mL (UV280: 85 mAU)\n"
-                "Fraction A2: 13.0 mL - 14.0 mL (UV280: 250 mAU) [Target Peak]\n"
-                "Fraction B1: 14.0 mL - 15.0 mL (UV280: 95 mAU)\n"
-                "Pool fractions A2 and B1 for SDS-PAGE."
-            )
-        elif modality == "whiteboard":
-            synthetic_text = (
-                "# Lab Meeting Protocol\n"
-                "Prepare 500 mL Lysis Buffer:\n"
-                "- 50 mM HEPES pH 7.5\n"
-                "- 300 mM NaCl\n"
-                "- 10% Glycerol\n"
-                "- Add 0.5 mg/mL Lysozyme before lysis\n"
-                "- Add 1 mM DTT fresh"
-            )
-        else:  # handwritten_notebook
-            synthetic_text = (
-                "# Experiment: Protein Induction and Lysis\n"
-                "Culture volume: 1.0 L LB Media\n"
-                "Induce with 0.5 mM IPTG at OD600 = 0.6.\n"
-                "Incubate at 18 C for 16 hours overnight.\n"
-                "Harvest cells by centrifugation at 4000 rpm for 20 min.\n"
-                "Resuspend cell pellet in 30 mL Lysis Buffer containing 0.5 mg/mL Lysozyme."
-            )
-
-        res = cls.transcribe_text(synthetic_text, modality=modality)
-        res.raw_metadata["image_dimensions"] = [w, h]
-        return res
+        return OCRResult(
+            markdown="",
+            tokens=[],
+            mean_confidence=0.0,
+            uncertain_token_count=0,
+            modality=modality,
+            raw_metadata=raw_metadata,
+        )
 
     @classmethod
     def _evaluate_token_confidence(

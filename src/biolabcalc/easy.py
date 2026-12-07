@@ -1209,6 +1209,144 @@ def evaluate_mouse_welfare(
     )
 
 
+def fit_4pl(concentrations: Sequence[float], responses: Sequence[float]) -> Any:
+    """Quick 4-parameter logistic (4PL) dose-response curve fit."""
+    from .dose_response import fit_4pl as _fit_4pl
+    return _fit_4pl(concentrations, responses)
+
+
+def fit_5pl(concentrations: Sequence[float], responses: Sequence[float]) -> Any:
+    """Quick 5-parameter asymmetric logistic (5PL) dose-response curve fit."""
+    from .dose_response import fit_5pl as _fit_5pl
+    return _fit_5pl(concentrations, responses)
+
+
+def elisa_interp(
+    std_concs: Sequence[float],
+    std_signals: Sequence[float],
+    observed_signal: float,
+    dilution_factor: float = 1.0,
+    use_5pl: bool = False,
+) -> Any:
+    """Fit ELISA standard curve and interpolate sample concentration with dilution scaling."""
+    from .dose_response import fit_4pl as _f4, fit_5pl as _f5, interpolate_elisa as _interp
+    fit = _f5(std_concs, std_signals) if use_5pl else _f4(std_concs, std_signals)
+    return _interp(fit, observed_signal, dilution_factor=dilution_factor)
+
+
+def viability_curve(
+    concentrations: Sequence[float],
+    raw_signals: Sequence[float],
+    vehicle_signals: Sequence[float],
+    blank_signals: Optional[Sequence[float]] = None,
+) -> Any:
+    """Normalize MTT/CCK-8/AlamarBlue signals and fit cell viability IC50."""
+    from .dose_response import analyze_viability_curve as _viab
+    return _viab(concentrations, raw_signals, vehicle_signals, blank_signals=blank_signals)
+
+
+def welch_t(group_a: Sequence[float], group_b: Sequence[float], alpha: float = 0.05) -> Any:
+    """Quick Welch two-sample t-test."""
+    from .stats_qc import welch_t_test as _wt
+    return _wt(group_a, group_b, alpha=alpha)
+
+
+def assay_qc(positive_controls: Sequence[float], negative_controls: Sequence[float]) -> Any:
+    """Quick Z'-factor and SSMD assay quality check."""
+    from .stats_qc import calculate_assay_qc as _qc
+    return _qc(positive_controls, negative_controls)
+
+
+def mm_kinetics(
+    substrate_concs: Sequence[float],
+    velocities: Sequence[float],
+    enzyme_conc: Optional[float] = None,
+) -> Any:
+    """Quick Michaelis-Menten nonlinear curve fit."""
+    from .enzyme_kinetics import fit_michaelis_menten as _mm
+    return _mm(substrate_concs, velocities, enzyme_conc=enzyme_conc)
+
+
+def cheng_prusoff(
+    ic50: float,
+    substrate_conc: float,
+    km: float,
+    enzyme_conc: Optional[float] = None,
+) -> Any:
+    """Quick Cheng-Prusoff Ki calculation with Morrison tight-binding check."""
+    from .enzyme_kinetics import cheng_prusoff_ki as _cp
+    return _cp(ic50, substrate_conc, km, enzyme_conc=enzyme_conc)
+
+
+def ddct(
+    control_target_cts: Sequence[float],
+    control_ref_cts: Dict[str, Sequence[float]],
+    treatment_target_cts: Sequence[float],
+    treatment_ref_cts: Dict[str, Sequence[float]],
+) -> Any:
+    """Quick Livak 2^(-ddCt) relative qPCR fold-change calculation."""
+    from .qpcr import analyze_ddct as _ddct
+    return _ddct(control_target_cts, control_ref_cts, treatment_target_cts, treatment_ref_cts)
+
+
+def western_norm(
+    control_target_iods: Sequence[float],
+    control_hk_iods: Sequence[float],
+    treatment_target_iods: Sequence[float],
+    treatment_hk_iods: Sequence[float],
+) -> Any:
+    """Quick housekeeping-normalized Western blot fold-change & Welch test."""
+    from .densitometry import normalize_western_blot as _wb
+    return _wb(control_target_iods, control_hk_iods, treatment_target_iods, treatment_hk_iods)
+
+
+def ngs_molarity(concentration_ng_ul: float, avg_fragment_bp: float, target_loading_nm: float = 4.0) -> Any:
+    """Quick Qubit ng/uL -> nM NGS library molarity conversion."""
+    from .ngs_prep import calculate_library_molarity as _nm
+    return _nm(concentration_ng_ul, avg_fragment_bp, target_loading_nm=target_loading_nm)
+
+
+def ngs_pool(libraries: Sequence[Dict[str, Any]], target_pool_nm: float = 4.0, total_pool_volume_ul: float = 30.0) -> Any:
+    """Quick NGS equimolar/weighted multiplex pooling with barcode collision & dark-cycle checks."""
+    from .ngs_prep import plan_multiplex_pool as _pool
+    return _pool(libraries, target_pool_nm=target_pool_nm, total_pool_volume_ul=total_pool_volume_ul)
+
+
+def cell_count(
+    square_counts: Sequence[float],
+    dilution_factor: float = 2.0,
+    total_volume_ml: float = 1.0,
+    viable_counts: Optional[Sequence[float]] = None,
+) -> Any:
+    """Quick Neubauer hemocytometer cell density & viability calculation."""
+    from .cell_culture import calculate_hemocytometer_count as _hc
+    return _hc(square_counts, dilution_factor=dilution_factor, total_volume_ml=total_volume_ml, viable_counts=viable_counts)
+
+
+def seed_cells(
+    stock_cells_per_ml: float,
+    vessel_format: str,
+    n_wells: int = 1,
+    target_cells_per_well: Optional[float] = None,
+) -> Any:
+    """Quick vessel cell seeding master mix calculation."""
+    from .cell_culture import plan_cell_seeding as _seed
+    return _seed(stock_cells_per_ml, vessel_format, n_wells=n_wells, target_cells_per_well=target_cells_per_well)
+
+
+def lamp_plan(reactions: int = 1, colorimetric: bool = False, tris_buffer_mm: float = 0.0) -> Any:
+    """Quick 10X LAMP primer mix & master mix recipe."""
+    from .isothermal import plan_lamp_reaction as _lamp
+    return _lamp(reactions=reactions, colorimetric=colorimetric, tris_buffer_mm=tris_buffer_mm)
+
+
+def protein_digest(sequence: str, protease: str = "trypsin", max_missed_cleavages: int = 1) -> Any:
+    """Quick proteomics in-silico protease digest."""
+    from .proteomics import digest_protein_sequence as _dig
+    return _dig(sequence, protease=protease, max_missed_cleavages=max_missed_cleavages)
+
+
+
 
 
 

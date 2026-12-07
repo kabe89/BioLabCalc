@@ -174,11 +174,36 @@ class SequenceService:
         Initialize SequenceService with SQLite persistence and pre-seed core laboratory constructs.
         """
         self._lock = threading.RLock()
+        self._explicit_store = store is not None
         self._store = store or get_sqlite_store()
         self._registry: Dict[str, SequenceEntity] = {}
         self._audit_service = get_audit_service()
         self._seed_standard_constructs()
         self._load_from_store()
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._registry.clear()
+            self._seed_standard_constructs()
+            self._load_from_store()
+        return self._store
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            self._sync_store()
+            return {"sequences": [s.to_dict() for s in self._registry.values()]}
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            store = self._sync_store()
+            for item in state.get("sequences", []):
+                entity = SequenceEntity(**item)
+                self._registry[entity.entity_id] = entity
+                store.put_entity("sequence", entity.entity_id, entity.to_dict())
 
     def _load_from_store(self) -> None:
         try:
@@ -193,9 +218,10 @@ class SequenceService:
             logger.warning(f"Error loading sequences from SQLite: {e}")
 
     def _save_sequence(self, entity: SequenceEntity) -> None:
+        store = self._sync_store()
         self._registry[entity.entity_id] = entity
         try:
-            self._store.put_entity("sequence", entity.entity_id, entity.to_dict())
+            store.put_entity("sequence", entity.entity_id, entity.to_dict())
         except Exception as e:
             logger.warning(f"Failed to persist sequence {entity.entity_id}: {e}")
 
@@ -391,6 +417,7 @@ class SequenceService:
         Return Type: Optional[SequenceEntity]
         """
         with self._lock:
+            self._sync_store()
             return self._registry.get(entity_id)
 
     def list_sequences(self, entity_type: Optional[str] = None) -> List[SequenceEntity]:
@@ -401,6 +428,7 @@ class SequenceService:
         Return Type: List[SequenceEntity]
         """
         with self._lock:
+            self._sync_store()
             seqs = list(self._registry.values())
             if entity_type:
                 seqs = [s for s in seqs if s.entity_type == entity_type]
@@ -412,9 +440,10 @@ class SequenceService:
 
         """
         with self._lock:
+            store = self._sync_store()
             for eid in list(self._registry.keys()):
                 try:
-                    self._store.delete_entity("sequence", eid)
+                    store.delete_entity("sequence", eid)
                 except Exception:
                     pass
             self._registry.clear()

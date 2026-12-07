@@ -153,3 +153,9 @@ audit/
 .audit/
 *.docx
 
+# Local Python Matrix & Windows Conda AST Verification Tools (Git-Ignored)
+scripts/test_python_matrix.py
+scripts/windows_ast.py
+scripts/build_windows_conda_ast.bat
+scripts/build_windows_conda_ast.ps1
+

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from ...services.purchase_service import get_purchase_service
-from ..auth import UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, PERM_INVENTORY_PLACE, UserSession, get_auth_service
 from ..router import Router
 
 router = Router(prefix="/api/v1/purchases")
@@ -31,6 +31,7 @@ def list_purchases(
 
 
 @router.post("")
+@auth_service.require_permission(PERM_ENTRY_CREATE)
 def create_purchase(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """Create a new purchase order requisition."""
     user = current_user.username if current_user else payload.get("requested_by", "active_researcher")
@@ -78,6 +79,7 @@ def get_purchase(order_id: str, current_user: Optional[UserSession] = None) -> D
 
 
 @router.put("/{order_id}")
+@auth_service.require_permission(PERM_ENTRY_CREATE)
 def update_purchase_status(
     order_id: str, payload: Dict[str, Any], current_user: Optional[UserSession] = None
 ) -> Dict[str, Any]:
@@ -95,6 +97,7 @@ def update_purchase_status(
 
 
 @router.post("/{order_id}/receive")
+@auth_service.require_permission(PERM_INVENTORY_PLACE)
 def receive_and_stock(
     order_id: str, payload: Optional[Dict[str, Any]] = None, current_user: Optional[UserSession] = None
 ) -> Dict[str, Any]:

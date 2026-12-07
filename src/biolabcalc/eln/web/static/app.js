@@ -7,6 +7,7 @@
  *               and Campaign Timeline Progression.
  */
 
+import { ELNApiClient } from './api_client.js';
 import { FPLCViewer } from './fplc_viewer.js';
 import { GelCanvasViewer } from './gel_canvas.js';
 import { SpectrumViewer } from './spectrum_viewer.js';
@@ -35,6 +36,17 @@ export class AppController {
       wsConnected: false
     };
 
+    // Central REST API Client
+    this.apiClient = new ELNApiClient({
+      authToken: this.state.userRole === 'PI Admin' ? 'token-pi-admin' : 'token-active-researcher'
+    });
+
+    // WebSocket Reconnect State (exponential backoff)
+    this.ws = null;
+    this.wsReconnectAttempts = 0;
+    this.wsMaxReconnectAttempts = 8;
+    this.wsReconnectTimer = null;
+
     // Sub-module references
     this.fplcViewer = null;
     this.gelViewer = null;
@@ -43,11 +55,27 @@ export class AppController {
     this.timerWidget = null;
     this.ocrCorrector = null;
 
-    // Preloaded 5-Day T7 RNA Polymerase Campaign Progression Data
-    this.campaignData = this._initCampaignDatabase();
+    // Start empty until hydrated from REST backend or explicit "Load Demo Campaign"
+    this.demoLoaded = false;
+    this.campaignData = this._createEmptyCampaignState();
 
-    // RAG Hybrid Search In-Memory Knowledge Index
-    this.ragIndex = this._initRAGIndex();
+    // RAG Search Index (populated from backend data or demo load)
+    this.ragIndex = [];
+  }
+
+  _createEmptyCampaignState() {
+    return {
+      id: this.state.activeCampaignId || '',
+      title: 'No Campaign Loaded',
+      days: [0, 1, 2, 3, 4].map((d) => ({
+        dayIndex: d,
+        title: `Day ${d}`,
+        carryForward: { title: 'Ready for Experiment Entry', desc: 'Load an active campaign or click Load Demo Campaign to populate sample data.' },
+        yield: { conc: '—', total: '—' },
+        sopSteps: [],
+        markdown: ''
+      }))
+    };
   }
 
   /**
@@ -80,51 +108,131 @@ export class AppController {
       'Accept': 'application/json',
       ...(options.headers || {})
     };
-    if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
+    if (this.apiClient && this.apiClient.authToken && !headers.Authorization) {
+      headers.Authorization = `Bearer ${this.apiClient.authToken}`;
+    }
+    const fetchOpts = { ...options, headers };
+    if (fetchOpts.body && typeof fetchOpts.body === 'object' && !(fetchOpts.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(options.body);
+      fetchOpts.body = JSON.stringify(fetchOpts.body);
     }
     try {
-      const response = await fetch(url, { ...options, headers });
+      const response = await fetch(url, fetchOpts);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
       return await response.json();
     } catch (err) {
-      console.warn(`[apiFetch] ${options.method || 'GET'} ${url} notice:`, err.message);
+      console.warn(`[apiFetch] ${fetchOpts.method || 'GET'} ${url} notice:`, err.message);
       return null;
     }
   }
 
   /**
-   * Loads initial campaign, SOP, and sequence entities from the backend REST API.
+   * Loads initial campaign, SOP, theme, NanoDrop, inventory, and sequence entities from `/api/v1/*`.
    * @private
    */
   async _loadInitialBackendData() {
     try {
-      const campaigns = await this.apiFetch('/api/campaigns');
-      if (campaigns && Array.isArray(campaigns) && campaigns.length > 0) {
-        console.log('[ELN] Loaded persistent campaigns from /api/campaigns:', campaigns.length);
+      const [campaignsResp, sopsResp, seqsResp, themeResp, timersResp] = await Promise.all([
+        this.apiClient.listCampaigns().catch(() => null),
+        this.apiClient.listSops().catch(() => null),
+        this.apiClient.listSequences().catch(() => null),
+        this.apiClient.getTheme().catch(() => null),
+        this.apiClient.listTimers().catch(() => null)
+      ]);
+
+      if (themeResp && themeResp.theme) {
+        this._applyTheme(themeResp.theme, themeResp.accent_hex || this.state.accent);
       }
-      const sops = await this.apiFetch('/api/sops');
-      if (sops) {
-        console.log('[ELN] Loaded SOPs from /api/sops');
+
+      const campaigns = Array.isArray(campaignsResp)
+        ? campaignsResp
+        : (campaignsResp && Array.isArray(campaignsResp.campaigns) ? campaignsResp.campaigns : []);
+      if (campaigns.length > 0 && !this.demoLoaded) {
+        const first = campaigns[0];
+        this.state.activeCampaignId = first.campaign_id || first.id || this.state.activeCampaignId;
+        const detail = await this.apiClient.getCampaign(this.state.activeCampaignId).catch(() => first);
+        this._applyBackendCampaign(detail || first);
       }
-      const sequences = await this.apiFetch('/api/sequences');
-      if (sequences) {
-        console.log('[ELN] Loaded sequences from /api/sequences');
+
+      const indexed = [];
+      for (const c of campaigns) {
+        indexed.push({
+          title: c.title || c.campaign_id || 'Campaign',
+          category: 'Campaign',
+          tab: 'notebook',
+          tags: ['Campaign', c.campaign_id || ''].filter(Boolean),
+          content: c.description || c.title || ''
+        });
+      }
+      const sops = Array.isArray(sopsResp) ? sopsResp : (sopsResp && Array.isArray(sopsResp.sops) ? sopsResp.sops : []);
+      for (const s of sops) {
+        indexed.push({
+          title: s.title || s.sop_id || 'SOP',
+          category: 'SOP',
+          tab: 'sequences',
+          tags: ['SOP', s.sop_id || ''].filter(Boolean),
+          content: s.description || s.title || ''
+        });
+      }
+      const seqs = Array.isArray(seqsResp) ? seqsResp : (seqsResp && Array.isArray(seqsResp.sequences) ? seqsResp.sequences : []);
+      for (const q of seqs) {
+        indexed.push({
+          title: q.name || q.entity_id || 'Sequence',
+          category: 'Sequence',
+          tab: 'sequences',
+          tags: ['Sequence', q.seq_type || ''].filter(Boolean),
+          content: (q.sequence || '').slice(0, 80)
+        });
+      }
+      if (indexed.length > 0 && !this.demoLoaded) {
+        this.ragIndex = indexed;
+      }
+      if (timersResp) {
+        console.debug('[ELN] Hydrated active timers from /api/v1/timepoints/timers');
       }
     } catch (e) {
       console.warn('[ELN] Backend API initial load notice:', e);
     }
   }
 
+  _applyBackendCampaign(camp) {
+    if (!camp || typeof camp !== 'object') return;
+    const base = this._createEmptyCampaignState();
+    base.id = camp.campaign_id || camp.id || base.id;
+    base.title = camp.title || base.title;
+    if (Array.isArray(camp.entries)) {
+      camp.entries.forEach((entry, idx) => {
+        const dIdx = Number.isInteger(entry.day) ? entry.day : idx;
+        if (base.days[dIdx]) {
+          base.days[dIdx].entryId = entry.entry_id || entry.id || null;
+          base.days[dIdx].title = entry.title || base.days[dIdx].title;
+          base.days[dIdx].markdown = entry.markdown || entry.body_md || entry.content || '';
+          if (Array.isArray(entry.sop_steps)) {
+            base.days[dIdx].sopSteps = entry.sop_steps;
+          }
+        }
+      });
+    }
+    this.campaignData = base;
+    this._loadCampaignDay(this.state.currentDayIndex);
+  }
+
   /**
-   * Loads pre-built 5-day T7 RNA Polymerase demo campaign.
+   * Loads pre-built 5-day T7 RNA Polymerase demo campaign and demo viewer datasets on explicit request.
    */
   loadDemoData() {
+    this.demoLoaded = true;
     this.campaignData = this._initCampaignDatabase();
+    this.ragIndex = this._initRAGIndex();
     this._loadCampaignDay(this.state.currentDayIndex);
+    if (this.fplcViewer && typeof this.fplcViewer.loadDemoData === 'function') this.fplcViewer.loadDemoData();
+    if (this.gelViewer && typeof this.gelViewer.loadDemoData === 'function') this.gelViewer.loadDemoData();
+    if (this.spectrumViewer && typeof this.spectrumViewer.loadDemoData === 'function') this.spectrumViewer.loadDemoData();
+    if (this.freezerGrid && typeof this.freezerGrid.loadDemoData === 'function') this.freezerGrid.loadDemoData();
+    if (this.ocrCorrector) this._loadDefaultOcrSample();
+    this.showToast('Loaded 5-Day T7 RNA Polymerase Demo Campaign.');
     console.info('[BioLabCalc ELN] Loaded pre-built demo campaign data.');
   }
 
@@ -184,11 +292,7 @@ export class AppController {
    */
   async _persistThemeServer(theme, accent) {
     try {
-      await fetch('/api/theme', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ theme, accent_hex: accent })
-      });
+      await this.apiClient.updateTheme({ theme, accent_hex: accent });
     } catch (err) {
       console.debug('[BioLabCalc Theme] Server sync skipped or offline:', err);
     }
@@ -236,16 +340,36 @@ export class AppController {
       roleBadge.addEventListener('click', () => {
         this.state.userRole = this.state.userRole === 'Active Researcher' ? 'PI Admin' : 'Active Researcher';
         roleBadge.textContent = this.state.userRole;
+        if (this.apiClient) {
+          this.apiClient.setAuthToken(this.state.userRole === 'PI Admin' ? 'token-pi-admin' : 'token-active-researcher');
+        }
         this.showToast(`Switched active role to: ${this.state.userRole}`);
+      });
+    }
+
+    // Explicit Demo Campaign Loader button
+    const demoBtn = document.getElementById('btn-load-demo-campaign');
+    if (demoBtn) {
+      demoBtn.addEventListener('click', () => {
+        this.loadDemoData();
       });
     }
 
     // Campaign dropdown switcher
     const campSelect = document.getElementById('campaign-select');
     if (campSelect) {
-      campSelect.addEventListener('change', (e) => {
+      campSelect.addEventListener('change', async (e) => {
         this.state.activeCampaignId = e.target.value;
         this.showToast(`Loaded Campaign: ${e.target.options[e.target.selectedIndex].text}`);
+        try {
+          const detail = await this.apiClient.getCampaign(this.state.activeCampaignId);
+          if (detail) {
+            this._applyBackendCampaign(detail);
+            return;
+          }
+        } catch {
+          // Offline/unseeded campaign fallback
+        }
         this._loadCampaignDay(this.state.currentDayIndex);
       });
     }
@@ -317,7 +441,16 @@ export class AppController {
 
     const submitCustBtn = document.getElementById('btn-submit-cust-entry');
     if (submitCustBtn) {
-      submitCustBtn.addEventListener('click', () => {
+      submitCustBtn.addEventListener('click', async () => {
+        const templateId = document.getElementById('custom-template-select')?.value || 'custom-default';
+        const vol = parseFloat(volEl?.value || '0');
+        const conc = parseFloat(concEl?.value || '0');
+        const load = parseFloat(loadEl?.value || '0');
+        await this.apiClient.createCustomExperiment({
+          title: `Custom Entry (${templateId})`,
+          template_id: templateId,
+          rows: [{ volume_ml: vol, concentration_mg_ml: conc, load_mg: load }]
+        }).catch(() => null);
         this.showToast('Custom experiment entry recorded to shared database.');
       });
     }
@@ -331,7 +464,12 @@ export class AppController {
 
     const signApprovalBtn = document.getElementById('btn-sign-approval');
     if (signApprovalBtn) {
-      signApprovalBtn.addEventListener('click', () => {
+      signApprovalBtn.addEventListener('click', async () => {
+        await this.apiClient.requestApproval({
+          entity_type: 'campaign_entry',
+          entity_id: this.state.activeCampaignId || 'ENTRY-CURRENT',
+          action: 'approve'
+        }).catch(() => null);
         const badge = document.getElementById('gov-status-badge');
         const hashEl = document.getElementById('gov-seal-hash');
         if (badge) {
@@ -462,17 +600,18 @@ export class AppController {
         if (tbody) {
           const tr = document.createElement('tr');
           const poId = `PO-2026-00${tbody.children.length + 1}`;
+          const poIdEsc = this._escapeHtml(poId);
           tr.innerHTML = `
-            <td><code>${poId}</code></td>
-            <td>${item}</td>
-            <td>${catalog}</td>
-            <td>${vendor}</td>
-            <td>${qty}</td>
+            <td><code>${poIdEsc}</code></td>
+            <td>${this._escapeHtml(item)}</td>
+            <td>${this._escapeHtml(catalog)}</td>
+            <td>${this._escapeHtml(vendor)}</td>
+            <td>${this._escapeHtml(qty)}</td>
             <td>$${price.toFixed(2)}</td>
             <td>$${(qty * price).toFixed(2)}</td>
-            <td>${grant}</td>
+            <td>${this._escapeHtml(grant)}</td>
             <td><span class="badge" style="background:#3498db22; color:#3498db;">REQUESTED</span></td>
-            <td><button class="btn btn-outline btn-sm btn-receive-po" data-poid="${poId}">Receive & Stock</button></td>
+            <td><button class="btn btn-outline btn-sm btn-receive-po" data-poid="${poIdEsc}">Receive & Stock</button></td>
           `;
           tbody.appendChild(tr);
         }
@@ -523,12 +662,13 @@ export class AppController {
         if (tbody) {
           const tr = document.createElement('tr');
           const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 16);
+          const snippet = `${content.substring(0, 80)}${content.length > 80 ? '...' : ''}`;
           tr.innerHTML = `
-            <td>${nowStr}</td>
-            <td><span class="badge" style="background:#3498db22; color:#3498db;">${cat}</span></td>
-            <td><strong>${title}</strong></td>
+            <td>${this._escapeHtml(nowStr)}</td>
+            <td><span class="badge" style="background:#3498db22; color:#3498db;">${this._escapeHtml(cat)}</span></td>
+            <td><strong>${this._escapeHtml(title)}</strong></td>
             <td>Dr. Elena Rostova</td>
-            <td>${content.substring(0, 80)}${content.length > 80 ? '...' : ''}</td>
+            <td>${this._escapeHtml(snippet)}</td>
           `;
           tbody.insertBefore(tr, tbody.firstChild);
         }
@@ -616,15 +756,41 @@ export class AppController {
       }
     };
 
-    // Attempt WebSocket connection to backend if served over HTTP(S)
-    try {
-      const loc = window.location;
-      if (loc.protocol.startsWith('http')) {
+    const scheduleReconnect = () => {
+      if (this.wsReconnectAttempts >= this.wsMaxReconnectAttempts) {
+        return;
+      }
+      if (this.wsReconnectTimer) {
+        clearTimeout(this.wsReconnectTimer);
+      }
+      const baseDelayMs = 1000;
+      const maxDelayMs = 30000;
+      const delayMs = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, this.wsReconnectAttempts));
+      this.wsReconnectAttempts += 1;
+      this.wsReconnectTimer = setTimeout(() => {
+        this.wsReconnectTimer = null;
+        connect();
+      }, delayMs);
+    };
+
+    const connect = () => {
+      try {
+        const loc = window.location;
+        if (!loc || !loc.protocol || !loc.protocol.startsWith('http')) {
+          updateStatus(false);
+          return;
+        }
         const wsProtocol = loc.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${wsProtocol}//${loc.host}/ws/eln`;
         const ws = new WebSocket(wsUrl);
+        this.ws = ws;
 
         ws.onopen = () => {
+          this.wsReconnectAttempts = 0;
+          if (this.wsReconnectTimer) {
+            clearTimeout(this.wsReconnectTimer);
+            this.wsReconnectTimer = null;
+          }
           updateStatus(true);
         };
         ws.onmessage = (event) => {
@@ -632,16 +798,18 @@ export class AppController {
         };
         ws.onclose = () => {
           updateStatus(false);
+          scheduleReconnect();
         };
         ws.onerror = () => {
           updateStatus(false);
         };
-      } else {
+      } catch {
         updateStatus(false);
+        scheduleReconnect();
       }
-    } catch {
-      updateStatus(false);
-    }
+    };
+
+    connect();
   }
 
   /**
@@ -734,6 +902,8 @@ export class AppController {
       const fplcCanvas = document.getElementById('fplc-chromatogram-canvas');
       if (fplcCanvas) {
         this.fplcViewer = new FPLCViewer(fplcCanvas, {
+          apiClient: this.apiClient,
+          loadDemo: this.demoLoaded,
           onSelectionChange: (stats) => this._updateFplcSelectionUI(stats),
           onPoolSelected: (pool) => this._onFplcPoolCreated(pool)
         });
@@ -748,6 +918,8 @@ export class AppController {
       const gelCanvas = document.getElementById('gel-electrophoresis-canvas');
       if (gelCanvas) {
         this.gelViewer = new GelCanvasViewer(gelCanvas, {
+          apiClient: this.apiClient,
+          loadDemo: this.demoLoaded,
           onLaneSelect: (lane) => this._updateGelLaneDetails(lane)
         });
         this._bindGelButtons();
@@ -761,10 +933,16 @@ export class AppController {
       const specCanvas = document.getElementById('nanodrop-spectrum-canvas');
       if (specCanvas) {
         this.spectrumViewer = new SpectrumViewer(specCanvas, {
+          apiClient: this.apiClient,
+          loadDemo: this.demoLoaded,
           onPurityEvaluated: (metrics) => this._updateSpectrumMetricsUI(metrics)
         });
         this._bindSpectrumButtons();
-        this.spectrumViewer.evaluateActiveSample();
+        if (!this.demoLoaded) {
+          this.spectrumViewer.hydrateFromBackend().catch(() => {});
+        } else {
+          this.spectrumViewer.evaluateActiveSample();
+        }
       }
     } else if (tabName === 'nanodrop' && this.spectrumViewer) {
       this.spectrumViewer.resize();
@@ -777,18 +955,27 @@ export class AppController {
       if (gridContainer) {
         this.freezerGrid = new FreezerGrid(gridContainer, {
           drawerElement: drawerEl,
-          boxDimensions: '9x9'
+          boxDimensions: '9x9',
+          apiClient: this.apiClient,
+          loadDemo: this.demoLoaded
         });
         this._bindFreezerButtons();
+        if (!this.demoLoaded) {
+          this.freezerGrid.hydrateFromBackend().catch(() => {});
+        }
       }
     }
 
     if (tabName === 'timers' && !this.timerWidget) {
       const timerContainer = document.getElementById('timer-widget-container');
       if (timerContainer) {
+        const activeDay = this.campaignData && this.campaignData.days && this.campaignData.days[this.state.currentDayIndex];
         this.timerWidget = new TimerWidget(timerContainer, {
+          apiClient: this.apiClient,
+          entryId: activeDay && activeDay.entryId ? activeDay.entryId : null,
           onTimepointStamped: (tp) => this._onTimepointStamped(tp)
         });
+        this.timerWidget.hydrateFromBackend().catch(() => {});
       }
     }
 
@@ -796,10 +983,13 @@ export class AppController {
       const ocrContainer = document.getElementById('ocr-transcription-text');
       if (ocrContainer) {
         this.ocrCorrector = new OCRCorrector(ocrContainer, {
+          apiClient: this.apiClient,
           onTokenResolved: (token) => this.showToast(`OCR Token Verified: ${token.resolvedText}`),
           onAllResolved: () => this.showToast('All OCR uncertain items verified!')
         });
-        this._loadDefaultOcrSample();
+        if (this.demoLoaded) {
+          this._loadDefaultOcrSample();
+        }
       }
     }
 
@@ -842,16 +1032,24 @@ export class AppController {
       editor.value = dayData.markdown;
     }
 
-    // Update SOP Checklist
+    // Update SOP Checklist (escaped + wired to backend persistence)
     const sopList = document.getElementById('sop-step-checklist');
     if (sopList) {
       sopList.innerHTML = dayData.sopSteps.map((step, i) => `
         <div class="sop-checklist-item">
           <input type="checkbox" class="sop-checkbox" id="sop-step-${i}" ${step.done ? 'checked' : ''}>
-          <label for="sop-step-${i}" class="sop-step-desc">${step.text}</label>
-          <span class="sop-step-badge">${step.duration}</span>
+          <label for="sop-step-${i}" class="sop-step-desc">${this._escapeHtml(step.text)}</label>
+          <span class="sop-step-badge">${this._escapeHtml(step.duration)}</span>
         </div>
       `).join('');
+      sopList.querySelectorAll('.sop-checkbox').forEach((cb, i) => {
+        cb.addEventListener('change', () => {
+          if (dayData.sopSteps[i]) {
+            dayData.sopSteps[i].done = cb.checked;
+            this._persistCurrentEntry(dayData).catch(() => {});
+          }
+        });
+      });
     }
 
     // Update Yield summary
@@ -861,6 +1059,26 @@ export class AppController {
       yieldConc.textContent = dayData.yield.conc;
       yieldTotal.textContent = dayData.yield.total;
     }
+  }
+
+  async _persistCurrentEntry(dayData) {
+    if (!this.apiClient || !this.state.activeCampaignId || !dayData) return null;
+    if (dayData.entryId) {
+      return this.apiClient.updateEntry(this.state.activeCampaignId, dayData.entryId, {
+        markdown: dayData.markdown,
+        sop_steps: dayData.sopSteps
+      });
+    }
+    const created = await this.apiClient.addEntry(this.state.activeCampaignId, {
+      day: this.state.currentDayIndex,
+      title: dayData.title || `Day ${this.state.currentDayIndex}`,
+      markdown: dayData.markdown || '',
+      sop_steps: dayData.sopSteps || []
+    });
+    if (created && (created.entry_id || created.id)) {
+      dayData.entryId = created.entry_id || created.id;
+    }
+    return created;
   }
 
   /**
@@ -1036,8 +1254,8 @@ export class AppController {
     if (bandsList) {
       bandsList.innerHTML = lane.bands.map((b) => `
         <div style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--border); font-size:0.85rem;">
-          <span style="font-family:var(--font-mono); font-weight:700; color:var(--accent);">${b.mw} kDa</span>
-          <span style="font-family:var(--font-mono); color:var(--text-muted);">Rf: ${b.rf}</span>
+          <span style="font-family:var(--font-mono); font-weight:700; color:var(--accent);">${this._escapeHtml(b.mw)} kDa</span>
+          <span style="font-family:var(--font-mono); color:var(--text-muted);">Rf: ${this._escapeHtml(b.rf)}</span>
           <span class="badge ${b.intensity > 0.8 ? 'badge-pass' : 'badge-info'}">${Math.round(b.intensity * 100)}% Int</span>
         </div>
       `).join('');
@@ -1319,7 +1537,7 @@ Combined pool yield calculated at [[UNCERTAIN:id="ocr_5" text="19.25 mg" conf=0.
         const readout = document.getElementById('seq-translation-readout');
         if (readout) {
           readout.style.display = 'block';
-          readout.innerHTML = `<strong>Frame +1 Translation:</strong> <span style="font-family:var(--font-mono);">${aa}</span> (<em>${aa.length} aa, ${mwKda} kDa</em>)`;
+          readout.innerHTML = `<strong>Frame +1 Translation:</strong> <span style="font-family:var(--font-mono);">${this._escapeHtml(aa)}</span> (<em>${this._escapeHtml(aa.length)} aa, ${this._escapeHtml(mwKda)} kDa</em>)`;
         }
         this.showToast(`Translated (${aa.length} aa, ${mwKda} kDa): ${aa.slice(0, 32)}${aa.length > 32 ? '...' : ''}`);
       });
@@ -1627,7 +1845,9 @@ Combined pool yield calculated at [[UNCERTAIN:id="ocr_5" text="19.25 mg" conf=0.
       if (gridContainer) {
         this.freezerGrid = new FreezerGrid(gridContainer, {
           drawerElement: drawerEl,
-          boxDimensions: '9x9'
+          boxDimensions: '9x9',
+          apiClient: this.apiClient,
+          loadDemo: this.demoLoaded
         });
         this._bindFreezerButtons();
       }
@@ -1785,7 +2005,9 @@ Combined pool yield calculated at [[UNCERTAIN:id="ocr_5" text="19.25 mg" conf=0.
       if (gridContainer) {
         this.freezerGrid = new FreezerGrid(gridContainer, {
           drawerElement: drawerEl,
-          boxDimensions: '9x9'
+          boxDimensions: '9x9',
+          apiClient: this.apiClient,
+          loadDemo: this.demoLoaded
         });
       }
     }

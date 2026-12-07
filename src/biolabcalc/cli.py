@@ -3,8 +3,10 @@
 from __future__ import annotations
 import argparse
 import dataclasses
+import difflib
 import json
 import os
+import re
 import sys
 from typing import Any, Callable, Dict
 
@@ -2744,6 +2746,237 @@ def handle_mouse(args: argparse.Namespace) -> None:
             print(rep)
 
 
+def _parse_float_csv(raw: str, name: str) -> list[float]:
+    parts = [p.strip() for p in str(raw or "").split(",") if p.strip()]
+    if not parts:
+        raise ValueError(f"--{name} must contain comma-separated numeric values.")
+    return [float(p) for p in parts]
+
+
+def handle_dose_response(args: argparse.Namespace) -> None:
+    from .dose_response import fit_4pl, fit_5pl
+    concs = _parse_float_csv(args.concs, "concs")
+    resps = _parse_float_csv(args.responses, "responses")
+    res = fit_5pl(concs, resps) if args.model == "5PL" else fit_4pl(concs, resps)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"[{res.model}] IC50/EC50={res.ic50_or_ec50:.6g}, Hill={res.hill_slope:.4f}, R2={res.r_squared:.5f}, AICc={res.aic_c:.3f}")
+
+
+def handle_elisa(args: argparse.Namespace) -> None:
+    from .dose_response import fit_4pl, fit_5pl, interpolate_elisa
+    concs = _parse_float_csv(args.std_concs, "std-concs")
+    signals = _parse_float_csv(args.std_signals, "std-signals")
+    fit = fit_5pl(concs, signals) if args.model == "5PL" else fit_4pl(concs, signals)
+    res = interpolate_elisa(fit, args.signal, dilution_factor=args.dilution, lloq=args.lloq, uloq=args.uloq)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"ELISA [{res.status_flag}] raw={res.raw_concentration}, final={res.final_concentration}")
+
+
+def handle_viability(args: argparse.Namespace) -> None:
+    from .dose_response import analyze_viability_curve
+    concs = _parse_float_csv(args.concs, "concs")
+    signals = _parse_float_csv(args.signals, "signals")
+    vehicle = _parse_float_csv(args.vehicle, "vehicle")
+    blank = _parse_float_csv(args.blank, "blank") if args.blank else None
+    res = analyze_viability_curve(concs, signals, vehicle, blank_signals=blank, model=args.model)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"Cell Viability IC50={res.ic50} (vehicle_mean={res.vehicle_mean:.4f}, blank_mean={res.blank_mean:.4f})")
+
+
+def handle_stats_qc(args: argparse.Namespace) -> None:
+    from .stats_qc import calculate_assay_qc, grubbs_outlier_test, mann_whitney_u, welch_t_test
+    mode = args.mode
+    if mode == "grubbs":
+        res = grubbs_outlier_test(_parse_float_csv(args.group_a, "group-a"), alpha=args.alpha)
+    else:
+        a = _parse_float_csv(args.group_a, "group-a")
+        if not args.group_b:
+            raise ValueError(f"--group-b is required for mode '{mode}'.")
+        b = _parse_float_csv(args.group_b, "group-b")
+        if mode == "assay-qc":
+            res = calculate_assay_qc(a, b)
+        elif mode == "mann-whitney":
+            res = mann_whitney_u(a, b, alpha=args.alpha)
+        else:
+            res = welch_t_test(a, b, alpha=args.alpha)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(res)
+
+
+def handle_kinetics(args: argparse.Namespace) -> None:
+    from .enzyme_kinetics import cheng_prusoff_ki, fit_michaelis_menten, fit_substrate_inhibition
+    if args.mode == "cheng-prusoff":
+        if args.ic50 is None or args.s_conc is None or args.km is None:
+            raise ValueError("--ic50, --s-conc, and --km are required for cheng-prusoff mode.")
+        res = cheng_prusoff_ki(args.ic50, args.s_conc, args.km, enzyme_conc=args.enzyme_conc)
+    else:
+        s_vals = _parse_float_csv(args.substrate, "substrate")
+        v_vals = _parse_float_csv(args.velocity, "velocity")
+        if args.mode == "substrate-inh":
+            res = fit_substrate_inhibition(s_vals, v_vals)
+        else:
+            res = fit_michaelis_menten(s_vals, v_vals, enzyme_conc=args.enzyme_conc)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(res)
+
+
+def handle_qpcr(args: argparse.Namespace) -> None:
+    from .qpcr import analyze_ddct, analyze_pfaffl, evaluate_miqe_qc
+    if args.mode == "miqe":
+        reps = _parse_float_csv(args.ctrl_target, "ctrl-target") if args.ctrl_target else None
+        res = evaluate_miqe_qc(
+            replicate_cts=reps,
+            ntc_ct=args.ntc_ct,
+            amplification_efficiency_pct=args.efficiency_pct,
+            standard_curve_r2=args.r2,
+        )
+    elif args.mode == "pfaffl":
+        res = analyze_pfaffl(
+            _parse_float_csv(args.ctrl_target, "ctrl-target"),
+            _parse_float_csv(args.treat_target, "treat-target"),
+            _parse_float_csv(args.ctrl_ref, "ctrl-ref"),
+            _parse_float_csv(args.treat_ref, "treat-ref"),
+            e_target=args.e_target,
+            e_ref=args.e_ref,
+        )
+    else:
+        res = analyze_ddct(
+            _parse_float_csv(args.ctrl_target, "ctrl-target"),
+            {"Ref": _parse_float_csv(args.ctrl_ref, "ctrl-ref")},
+            _parse_float_csv(args.treat_target, "treat-target"),
+            {"Ref": _parse_float_csv(args.treat_ref, "treat-ref")},
+            target_gene=args.gene,
+        )
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(res)
+
+
+def handle_densitometry(args: argparse.Namespace) -> None:
+    from .densitometry import normalize_western_blot, quantify_lane_bands
+    if args.profile:
+        res = quantify_lane_bands(_parse_float_csv(args.profile, "profile"), baseline_method=args.baseline)
+    else:
+        res = normalize_western_blot(
+            _parse_float_csv(args.ctrl_target, "ctrl-target"),
+            _parse_float_csv(args.ctrl_hk, "ctrl-hk"),
+            _parse_float_csv(args.treat_target, "treat-target"),
+            _parse_float_csv(args.treat_hk, "treat-hk"),
+        )
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(res)
+
+
+def handle_ngs_molarity(args: argparse.Namespace) -> None:
+    from .ngs_prep import calculate_library_molarity
+    res = calculate_library_molarity(
+        args.conc, args.bp, target_loading_nm=args.target_nm, target_pool_volume_ul=args.pool_vol
+    )
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"Library Molarity={res.molarity_nm:.2f} nM, lib_vol={res.library_volume_ul:.2f} uL, diluent={res.diluent_volume_ul:.2f} uL")
+
+
+def handle_ngs_pool(args: argparse.Namespace) -> None:
+    from .ngs_prep import plan_multiplex_pool
+    libs = json.loads(args.libraries)
+    res = plan_multiplex_pool(libs, target_pool_nm=args.target_nm, total_pool_volume_ul=args.pool_vol, chemistry=args.chemistry)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"Multiplex Pool: {len(res.entries)} libs, {len(res.collisions)} collisions, {len(res.dark_cycle_positions)} dark cycles")
+
+
+def handle_cell_count(args: argparse.Namespace) -> None:
+    from .cell_culture import calculate_hemocytometer_count
+    counts = _parse_float_csv(args.counts, "counts")
+    viable = _parse_float_csv(args.viable, "viable") if args.viable else None
+    res = calculate_hemocytometer_count(counts, dilution_factor=args.dilution, total_volume_ml=args.volume, viable_counts=viable)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"Cell Density={res.cells_per_ml:.3e} cells/mL, Total={res.total_cells:.3e}, Viability={res.viability_pct}")
+
+
+def handle_cell_seed(args: argparse.Namespace) -> None:
+    from .cell_culture import plan_cell_seeding
+    res = plan_cell_seeding(
+        args.stock, args.vessel, n_wells=args.wells, target_cells_per_well=args.target_per_well
+    )
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"Seeding {res.vessel_format} x{res.n_wells}: stock={res.cell_stock_volume_ml:.3f} mL + media={res.media_volume_ml:.3f} mL")
+
+
+def handle_lamp(args: argparse.Namespace) -> None:
+    from .isothermal import plan_lamp_reaction
+    res = plan_lamp_reaction(
+        reactions=args.reactions,
+        reaction_volume_ul=args.volume,
+        colorimetric=args.colorimetric,
+        tris_buffer_mm=args.tris_mm,
+        include_loop_primers=not args.no_loops,
+    )
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"LAMP x{res.reactions}: 2X MM={res.master_mix_2x_ul:.1f} uL, 10X Primers={res.primer_mix_10x_ul:.1f} uL")
+
+
+def handle_rpa_check(args: argparse.Namespace) -> None:
+    from .isothermal import validate_rpa_primers
+    res = validate_rpa_primers(args.fwd, args.rev, amplicon_length_bp=args.amplicon_bp)
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"RPA Check valid={res.valid} warnings={list(res.warnings)}")
+
+
+def handle_proteomics_digest(args: argparse.Namespace) -> None:
+    from .proteomics import digest_protein_sequence
+    seq = _resolve_sequence(args)
+    res = digest_protein_sequence(
+        seq,
+        protease=args.protease,
+        max_missed_cleavages=args.missed,
+        carbamidomethyl_c=not args.no_cam,
+        met_oxidation=args.met_ox,
+    )
+    _maybe_log_report(res, args)
+    if getattr(args, "json", False):
+        _dump_json(res, getattr(args, "compact", False))
+        return
+    print(f"Proteomics Digest ({res.protease}): {len(res.peptides)} peptides, coverage={res.sequence_coverage_pct:.1f}%")
+
+
 COMMAND_DISPATCH: Dict[str, Callable[[argparse.Namespace], None]] = {
     "mouse": handle_mouse,
     "pcr-protocol": handle_pcr_protocol,
@@ -2795,8 +3028,34 @@ COMMAND_DISPATCH: Dict[str, Callable[[argparse.Namespace], None]] = {
     "plate": handle_plate,
     "scn": handle_scn,
     "print-protocol": handle_print_protocol,
+    "dose-response": handle_dose_response,
+    "elisa": handle_elisa,
+    "viability": handle_viability,
+    "stats-qc": handle_stats_qc,
+    "kinetics": handle_kinetics,
+    "qpcr": handle_qpcr,
+    "densitometry": handle_densitometry,
+    "ngs-molarity": handle_ngs_molarity,
+    "ngs-pool": handle_ngs_pool,
+    "cell-count": handle_cell_count,
+    "cell-seed": handle_cell_seed,
+    "lamp": handle_lamp,
+    "rpa-check": handle_rpa_check,
+    "proteomics-digest": handle_proteomics_digest,
 }
 
+
+class _BioLabArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass providing difflib typo suggestions for subcommands."""
+
+    def error(self, message: str) -> None:
+        m = re.search(r"invalid choice:\s*'([^']+)'", message)
+        if m:
+            bad_cmd = m.group(1)
+            matches = difflib.get_close_matches(bad_cmd, sorted(COMMAND_DISPATCH.keys()), n=3, cutoff=0.45)
+            if matches:
+                message = f"{message}\nDid you mean: {', '.join(matches)}?"
+        super().error(message)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2805,7 +3064,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--log-report", default=None, metavar="FILE", help="Append calculation results to a persistent LabReport file (.md, .json, .csv, .xlsx)")
     common.add_argument("--sample", default=None, metavar="ID", help="Sample identifier for --log-report (defaults to 'Sample-1')")
 
-    parser = argparse.ArgumentParser(
+    parser = _BioLabArgumentParser(
         prog="biolabcalc",
         description="BioLabCalc: Multifaceted molecular biology stoichiometry, PCR, IVT, protein yield, fluorophore mods, gel ladders, and E. coli growth.",
     )
@@ -3366,6 +3625,136 @@ def build_parser() -> argparse.ArgumentParser:
     p_marr.add_argument("-p", "--pi", default="Principal Investigator", help="Principal investigator name")
     p_marr.add_argument("-o", "--out", default=None, help="Output file path (e.g. arrive_report.html or arrive_report.md)")
     p_marr.add_argument("--format", choices=["html", "md"], default="html", help="Report format (default: html)")
+
+    # 44-57: Phase 6 Scientific Subcommands (v1.8.0)
+    p_dr = subparsers.add_parser("dose-response", parents=[common], help="Fit 4PL/5PL dose-response curve (IC50/EC50, Hill slope, AICc)")
+    p_dr.add_argument("--concs", required=True, help="Comma-separated concentrations")
+    p_dr.add_argument("--responses", required=True, help="Comma-separated response values")
+    p_dr.add_argument("--model", choices=["4PL", "5PL"], default="4PL", help="Logistic model (default: 4PL)")
+    p_dr.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_dr.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_elisa = subparsers.add_parser("elisa", parents=[common], help="Interpolate unknown ELISA concentration from standard curve")
+    p_elisa.add_argument("--std-concs", required=True, help="Comma-separated standard concentrations")
+    p_elisa.add_argument("--std-signals", required=True, help="Comma-separated standard signals")
+    p_elisa.add_argument("--signal", type=float, required=True, help="Observed sample signal")
+    p_elisa.add_argument("--dilution", type=float, default=1.0, help="Dilution factor (default: 1.0)")
+    p_elisa.add_argument("--lloq", type=float, default=None, help="Lower limit of quantification")
+    p_elisa.add_argument("--uloq", type=float, default=None, help="Upper limit of quantification")
+    p_elisa.add_argument("--model", choices=["4PL", "5PL"], default="4PL", help="Standard curve model")
+    p_elisa.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_elisa.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_viab = subparsers.add_parser("viability", parents=[common], help="Normalize MTT/CCK-8/AlamarBlue viability curve and fit IC50")
+    p_viab.add_argument("--concs", required=True, help="Comma-separated treatment concentrations")
+    p_viab.add_argument("--signals", required=True, help="Comma-separated raw signals")
+    p_viab.add_argument("--vehicle", required=True, help="Comma-separated vehicle control signals")
+    p_viab.add_argument("--blank", default=None, help="Comma-separated blank control signals")
+    p_viab.add_argument("--model", choices=["4PL", "5PL"], default="4PL", help="Logistic model")
+    p_viab.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_viab.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_sqc = subparsers.add_parser("stats-qc", parents=[common], help="Run Welch t-test, Mann-Whitney U, Grubbs outlier, or Assay Z'-factor QC")
+    p_sqc.add_argument("--mode", choices=["welch", "mann-whitney", "assay-qc", "grubbs"], default="welch", help="Statistical test mode")
+    p_sqc.add_argument("--group-a", required=True, help="Comma-separated sample group A (or positive controls / sample values)")
+    p_sqc.add_argument("--group-b", default=None, help="Comma-separated sample group B (or negative controls)")
+    p_sqc.add_argument("--alpha", type=float, default=0.05, help="Significance threshold (default: 0.05)")
+    p_sqc.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_sqc.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_kin = subparsers.add_parser("kinetics", parents=[common], help="Fit Michaelis-Menten, substrate inhibition, or Cheng-Prusoff Ki")
+    p_kin.add_argument("--mode", choices=["mm", "substrate-inh", "cheng-prusoff"], default="mm", help="Kinetics model")
+    p_kin.add_argument("--substrate", default=None, help="Comma-separated [S] values")
+    p_kin.add_argument("--velocity", default=None, help="Comma-separated initial velocities")
+    p_kin.add_argument("--enzyme-conc", type=float, default=None, help="Enzyme concentration [E]")
+    p_kin.add_argument("--ic50", type=float, default=None, help="Observed IC50 (cheng-prusoff)")
+    p_kin.add_argument("--s-conc", type=float, default=None, help="Assay substrate [S] (cheng-prusoff)")
+    p_kin.add_argument("--km", type=float, default=None, help="Michaelis constant Km (cheng-prusoff)")
+    p_kin.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_kin.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_qp = subparsers.add_parser("qpcr", parents=[common], help="Compute ddCt, Pfaffl efficiency ratio, or MIQE QC")
+    p_qp.add_argument("--mode", choices=["ddct", "pfaffl", "miqe"], default="ddct", help="qPCR analysis mode")
+    p_qp.add_argument("--ctrl-target", default=None, help="Control target Cts (or replicate Cts for miqe)")
+    p_qp.add_argument("--ctrl-ref", default=None, help="Control reference Cts")
+    p_qp.add_argument("--treat-target", default=None, help="Treatment target Cts")
+    p_qp.add_argument("--treat-ref", default=None, help="Treatment reference Cts")
+    p_qp.add_argument("--gene", default="Target", help="Target gene symbol")
+    p_qp.add_argument("--e-target", type=float, default=2.0, help="Target amplification factor (pfaffl)")
+    p_qp.add_argument("--e-ref", type=float, default=2.0, help="Reference amplification factor (pfaffl)")
+    p_qp.add_argument("--ntc-ct", type=float, default=None, help="NTC Ct for MIQE check")
+    p_qp.add_argument("--efficiency-pct", type=float, default=None, help="Efficiency pct for MIQE check")
+    p_qp.add_argument("--r2", type=float, default=None, help="Standard curve R^2 for MIQE check")
+    p_qp.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_qp.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_den = subparsers.add_parser("densitometry", parents=[common], help="1D gel lane IOD quantification or Western blot normalization")
+    p_den.add_argument("--profile", default=None, help="Comma-separated 1D lane intensity profile")
+    p_den.add_argument("--baseline", choices=["rolling_min", "linear", "min"], default="rolling_min", help="Baseline subtraction method")
+    p_den.add_argument("--ctrl-target", default=None, help="Control target band IODs")
+    p_den.add_argument("--ctrl-hk", default=None, help="Control housekeeping band IODs")
+    p_den.add_argument("--treat-target", default=None, help="Treatment target band IODs")
+    p_den.add_argument("--treat-hk", default=None, help="Treatment housekeeping band IODs")
+    p_den.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_den.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_ngsm = subparsers.add_parser("ngs-molarity", parents=[common], help="Convert NGS library ng/uL + fragment bp to nM & dilution plan")
+    p_ngsm.add_argument("--conc", type=float, required=True, help="Concentration in ng/uL")
+    p_ngsm.add_argument("--bp", type=float, required=True, help="Average fragment size in bp")
+    p_ngsm.add_argument("--target-nm", type=float, default=4.0, help="Target loading concentration (nM)")
+    p_ngsm.add_argument("--pool-vol", type=float, default=20.0, help="Target final volume (uL)")
+    p_ngsm.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_ngsm.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_ngsp = subparsers.add_parser("ngs-pool", parents=[common], help="Build multiplex NGS library pool and audit barcode Hamming + 2-channel G")
+    p_ngsp.add_argument("--libraries", required=True, help="JSON list of library dicts [{name,molarity_nm,i7_index,...}]")
+    p_ngsp.add_argument("--target-nm", type=float, default=4.0, help="Target pool nM")
+    p_ngsp.add_argument("--pool-vol", type=float, default=30.0, help="Total pool volume uL")
+    p_ngsp.add_argument("--chemistry", choices=["two_channel", "four_channel", "one_channel"], default="two_channel")
+    p_ngsp.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_ngsp.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_cc = subparsers.add_parser("cell-count", parents=[common], help="Compute hemocytometer cell density (cells/mL) and trypan viability")
+    p_cc.add_argument("--counts", required=True, help="Comma-separated hemocytometer square counts")
+    p_cc.add_argument("--dilution", type=float, default=2.0, help="Dilution factor (default: 2.0)")
+    p_cc.add_argument("--volume", type=float, default=1.0, help="Suspension volume in mL (default: 1.0)")
+    p_cc.add_argument("--viable", default=None, help="Comma-separated viable square counts")
+    p_cc.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_cc.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_cs = subparsers.add_parser("cell-seed", parents=[common], help="Plan vessel cell seeding dilution master mix")
+    p_cs.add_argument("--stock", type=float, required=True, help="Cell stock density (cells/mL)")
+    p_cs.add_argument("--vessel", default="6-well", help="Vessel format (96-well..T-175)")
+    p_cs.add_argument("--wells", type=int, default=1, help="Number of wells/vessels")
+    p_cs.add_argument("--target-per-well", type=float, default=None, help="Target cells per well")
+    p_cs.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_cs.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_lamp = subparsers.add_parser("lamp", parents=[common], help="Plan LAMP 10X primer mix & colorimetric Tris buffer check")
+    p_lamp.add_argument("--reactions", type=int, default=1, help="Number of reactions")
+    p_lamp.add_argument("--volume", type=float, default=25.0, help="Reaction volume (uL)")
+    p_lamp.add_argument("--colorimetric", action="store_true", help="Enable colorimetric phenol-red Tris check")
+    p_lamp.add_argument("--tris-mm", type=float, default=0.0, help="Carryover Tris concentration (mM)")
+    p_lamp.add_argument("--no-loops", action="store_true", help="Exclude LF/LB loop primers")
+    p_lamp.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_lamp.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_rpa = subparsers.add_parser("rpa-check", parents=[common], help="Validate RPA primer length (30-35 nt), GC content, and 3' dimer risk")
+    p_rpa.add_argument("--fwd", required=True, help="Forward RPA primer sequence")
+    p_rpa.add_argument("--rev", required=True, help="Reverse RPA primer sequence")
+    p_rpa.add_argument("--amplicon-bp", type=int, default=None, help="Expected amplicon length (bp)")
+    p_rpa.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_rpa.add_argument("--compact", action="store_true", help="Compact JSON output")
+
+    p_pdig = subparsers.add_parser("proteomics-digest", parents=[common], help="In-silico protease digest with PTM shifts, m/z (z=1..4), and GRAVY")
+    p_pdig.add_argument("-s", "--seq", dest="sequence", default=None, help="Protein amino acid sequence (or '-' for stdin)")
+    p_pdig.add_argument("-f", "--file", default=None, help="Path to protein sequence file")
+    p_pdig.add_argument("--protease", default="trypsin", help="Protease (trypsin, lys_c, arg_c, asp_n, glu_c, chymotrypsin, pepsin)")
+    p_pdig.add_argument("--missed", type=int, default=1, choices=[0, 1, 2, 3], help="Max missed cleavages (0-3)")
+    p_pdig.add_argument("--no-cam", action="store_true", help="Disable fixed carbamidomethyl-C (+57.021 Da)")
+    p_pdig.add_argument("--met-ox", action="store_true", help="Enable Met oxidation (+15.995 Da)")
+    p_pdig.add_argument("--json", action="store_true", help="Output results in JSON format")
+    p_pdig.add_argument("--compact", action="store_true", help="Compact JSON output")
 
     return parser
 

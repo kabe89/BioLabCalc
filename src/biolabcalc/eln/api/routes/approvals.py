@@ -20,6 +20,7 @@ from ...services.approval_service import (
 from ..auth import (
     PERM_AUDIT_VERIFY,
     PERM_AUDIT_VIEW,
+    PERM_ENTRY_CREATE,
     ROLE_GUEST,
     ROLE_PI_ADMIN,
     AuthorizationError,
@@ -34,6 +35,7 @@ auth_service = get_auth_service()
 
 
 @router.post("/submit")
+@auth_service.require_permission(PERM_ENTRY_CREATE)
 def submit_for_review_endpoint(
     payload: Dict[str, Any],
     current_user: Optional[UserSession] = None,
@@ -55,12 +57,8 @@ def submit_for_review_endpoint(
     if not entry_id or not str(entry_id).strip():
         return {"status": "error", "message": "Missing required field 'entry_id'."}, 400
 
-    author_id = payload.get("author_id")
-    if not author_id or not str(author_id).strip():
-        if current_user:
-            author_id = current_user.username or current_user.user_id
-        else:
-            author_id = "active_researcher"
+    assert current_user is not None
+    author_id = current_user.username or current_user.user_id
 
     policy_raw = payload.get("policy", ApprovalPolicy.PEER_REVIEW)
     designated_reviewer_id = payload.get("designated_reviewer_id")
@@ -86,6 +84,7 @@ def submit_for_review_endpoint(
 
 
 @router.post("/sign")
+@auth_service.require_permission(PERM_AUDIT_VERIFY)
 def sign_and_approve_endpoint(
     payload: Dict[str, Any],
     current_user: Optional[UserSession] = None,
@@ -107,28 +106,16 @@ def sign_and_approve_endpoint(
     if not entry_id or not str(entry_id).strip():
         return {"status": "error", "message": "Missing required field 'entry_id'."}, 400
 
-    reviewer_id = payload.get("reviewer_id")
-    if not reviewer_id or not str(reviewer_id).strip():
-        if current_user and current_user.role != ROLE_GUEST:
-            reviewer_id = current_user.username or current_user.user_id
-        else:
-            reviewer_id = "active_researcher"
-
-    reviewer_role = payload.get("reviewer_role")
-    if not reviewer_role or not str(reviewer_role).strip():
-        if current_user and current_user.role != ROLE_GUEST:
-            reviewer_role = current_user.role
-        else:
-            reviewer_role = "active_researcher"
-
-    # In production environments, strictly enforce identity and role from current_user
+    assert current_user is not None
     is_prod = os.environ.get("BIOLABCALC_ENV") == "production"
-    if is_prod and current_user and current_user.role != ROLE_GUEST:
+    # Strictly derive reviewer_role from authenticated session (never trust payload role)
+    reviewer_role = current_user.role
+    if is_prod:
         reviewer_id = current_user.username or current_user.user_id
-        reviewer_role = current_user.role
-    elif current_user and current_user.role != ROLE_GUEST and current_user.username == reviewer_id:
-        if current_user.role != ROLE_PI_ADMIN and str(reviewer_role).strip().lower() in (ROLE_PI_ADMIN, "pi_admin", "pi"):
-            reviewer_role = current_user.role
+    else:
+        reviewer_id = payload.get("reviewer_id")
+        if not reviewer_id or not str(reviewer_id).strip():
+            reviewer_id = current_user.username or current_user.user_id
 
     review_notes = payload.get("review_notes", "")
     checklists_verified = payload.get("checklists_verified", True)
@@ -155,6 +142,7 @@ def sign_and_approve_endpoint(
 
 
 @router.post("/request-changes")
+@auth_service.require_permission(PERM_AUDIT_VERIFY)
 def request_changes_endpoint(
     payload: Dict[str, Any],
     current_user: Optional[UserSession] = None,
@@ -178,28 +166,16 @@ def request_changes_endpoint(
     if not revision_comments or not str(revision_comments).strip():
         return {"status": "error", "message": "Missing required field 'revision_comments'."}, 400
 
-    reviewer_id = payload.get("reviewer_id")
-    if not reviewer_id or not str(reviewer_id).strip():
-        if current_user and current_user.role != ROLE_GUEST:
-            reviewer_id = current_user.username or current_user.user_id
-        else:
-            reviewer_id = "active_researcher"
-
-    reviewer_role = payload.get("reviewer_role")
-    if not reviewer_role or not str(reviewer_role).strip():
-        if current_user and current_user.role != ROLE_GUEST:
-            reviewer_role = current_user.role
-        else:
-            reviewer_role = "active_researcher"
-
-    # In production environments, strictly enforce identity and role from current_user
+    assert current_user is not None
     is_prod = os.environ.get("BIOLABCALC_ENV") == "production"
-    if is_prod and current_user and current_user.role != ROLE_GUEST:
+    # Strictly derive reviewer_role from authenticated session (never trust payload role)
+    reviewer_role = current_user.role
+    if is_prod:
         reviewer_id = current_user.username or current_user.user_id
-        reviewer_role = current_user.role
-    elif current_user and current_user.role != ROLE_GUEST and current_user.username == reviewer_id:
-        if current_user.role != ROLE_PI_ADMIN and str(reviewer_role).strip().lower() in (ROLE_PI_ADMIN, "pi_admin", "pi"):
-            reviewer_role = current_user.role
+    else:
+        reviewer_id = payload.get("reviewer_id")
+        if not reviewer_id or not str(reviewer_id).strip():
+            reviewer_id = current_user.username or current_user.user_id
 
     try:
         record = approval_service.request_changes(
@@ -220,6 +196,7 @@ def request_changes_endpoint(
 
 
 @router.get("/verify/{entry_id}")
+@auth_service.require_permission(PERM_AUDIT_VERIFY)
 def verify_seal_endpoint(
     entry_id: str,
     signature_hash: Optional[str] = None,
@@ -280,6 +257,7 @@ def verify_seal_endpoint(
 
 
 @router.get("/history/{entry_id}")
+@auth_service.require_permission(PERM_AUDIT_VIEW)
 def get_audit_history_endpoint(
     entry_id: str,
     current_user: Optional[UserSession] = None,
@@ -302,6 +280,7 @@ def get_audit_history_endpoint(
 
 
 @router.get("/{entry_id}")
+@auth_service.require_permission(PERM_AUDIT_VIEW)
 def get_approval_endpoint(
     entry_id: str,
     current_user: Optional[UserSession] = None,

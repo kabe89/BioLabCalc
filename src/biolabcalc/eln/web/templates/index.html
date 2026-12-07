@@ -29,12 +29,15 @@
       </div>
 
       <!-- Active Campaign Selector -->
-      <div class="campaign-selector-wrap">
+      <div class="campaign-selector-wrap" style="display:flex; align-items:center; gap:8px;">
         <select id="campaign-select" class="campaign-select" title="Switch Active Campaign">
           <option value="CAMP-2026-T7RNAP" selected>5-Day T7 RNA Polymerase High-Yield Expression & Purification (Active)</option>
           <option value="CAMP-2026-GFP">pET-28a-GFP Induction Pilot (Completed)</option>
           <option value="CAMP-2026-CAS9">CRISPR-Cas9 sgRNA In Vitro Transcription (Draft)</option>
         </select>
+        <button type="button" id="btn-load-demo-campaign" class="btn btn-outline btn-sm" title="Populate pre-built T7 RNA Polymerase 5-day demo campaign & mock instrument datasets">
+          Load Demo Campaign
+        </button>
       </div>
     </div>
 

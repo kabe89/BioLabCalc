@@ -668,3 +668,129 @@ def get_prebuilt_templates() -> List[CustomExperimentTemplate]:
     templates.append(t_blank)
 
     return templates
+
+
+def get_v180_assay_templates() -> List[CustomExperimentTemplate]:
+    """Return the 6 Phase 6 quantitative assay & multi-omic no-code ELN templates."""
+    return [
+        CustomExperimentTemplate(
+            id="tpl_elisa_4pl",
+            name="Quantitative Sandwich ELISA & 4PL Calibration",
+            category="Immunoassay",
+            description="Plate calibration standard curve, dilution factor scaling, and LLOQ/ULOQ sample quantification.",
+            version="1.0.0",
+            sections=[
+                SectionDefinition(
+                    id="assay_setup",
+                    title="Assay Parameters",
+                    fields=[
+                        FieldDefinition(id="analyte", label="Target Analyte", type="text", required=True),
+                        FieldDefinition(id="fit_model", label="Logistic Model", type="select", options=["4PL", "5PL"], default="4PL"),
+                        FieldDefinition(id="od450_signal", label="Observed OD450", type="number", required=True),
+                        FieldDefinition(id="dilution_factor", label="Sample Dilution Factor", type="number", required=True, default=1.0, min_value=1.0),
+                    ],
+                ),
+            ],
+        ),
+        CustomExperimentTemplate(
+            id="tpl_enzyme_kinetics",
+            name="Enzyme Kinetics & Reversible Inhibition",
+            category="Biochemistry",
+            description="Initial velocity progression, Michaelis-Menten Vmax/Km estimation, and Cheng-Prusoff Ki calculation.",
+            version="1.0.0",
+            sections=[
+                SectionDefinition(
+                    id="kinetics_params",
+                    title="Kinetic Parameters",
+                    fields=[
+                        FieldDefinition(id="substrate_conc_um", label="Substrate [S] (uM)", type="number", required=True, unit="uM"),
+                        FieldDefinition(id="km_um", label="Km (uM)", type="number", required=True, unit="uM"),
+                        FieldDefinition(id="ic50_nm", label="Observed IC50 (nM)", type="number", required=True, unit="nM"),
+                        FieldDefinition(id="ki_est_nm", label="Cheng-Prusoff Ki (nM)", type="formula", unit="nM", formula="ic50_nm / (1 + (substrate_conc_um / km_um))"),
+                    ],
+                ),
+            ],
+        ),
+        CustomExperimentTemplate(
+            id="tpl_qpcr_ddct",
+            name="MIQE qPCR Gene Expression (ΔΔCt)",
+            category="Molecular Biology",
+            description="Multi-reference normalized relative gene expression with melt-curve Tm verification and replicate SD QC.",
+            version="1.0.0",
+            sections=[
+                SectionDefinition(
+                    id="qpcr_ct_values",
+                    title="Threshold Cycle (Ct) Inputs",
+                    fields=[
+                        FieldDefinition(id="target_gene", label="Target Gene", type="text", required=True),
+                        FieldDefinition(id="reference_gene", label="Reference Gene", type="text", required=True, default="GAPDH"),
+                        FieldDefinition(id="ct_target", label="Target Ct Mean", type="number", required=True, min_value=0.0, max_value=60.0),
+                        FieldDefinition(id="ct_ref", label="Reference Ct Mean", type="number", required=True, min_value=0.0, max_value=60.0),
+                        FieldDefinition(id="delta_ct", label="Delta Ct", type="formula", formula="ct_target - ct_ref"),
+                    ],
+                ),
+            ],
+        ),
+        CustomExperimentTemplate(
+            id="tpl_ngs_library_qc",
+            name="NGS Library Prep & SPRI Multiplex QC",
+            category="Genomics",
+            description="Qubit/TapeStation molarity conversion, double-sided SPRI bead cleanup ratios, and Illumina dual-index verification.",
+            version="1.0.0",
+            sections=[
+                SectionDefinition(
+                    id="ngs_metrics",
+                    title="Library Quantification",
+                    fields=[
+                        FieldDefinition(id="qubit_ng_ul", label="Qubit Conc (ng/uL)", type="number", required=True, unit="ng/uL"),
+                        FieldDefinition(id="avg_fragment_bp", label="Average Fragment Size (bp)", type="number", required=True, unit="bp"),
+                        FieldDefinition(id="i7_index", label="i7 Index Barcode", type="text", required=True),
+                        FieldDefinition(id="molarity_nm", label="Calculated Molarity (nM)", type="formula", unit="nM", formula="(qubit_ng_ul * 1000000) / (660 * avg_fragment_bp)"),
+                    ],
+                ),
+            ],
+        ),
+        CustomExperimentTemplate(
+            id="tpl_cell_passage",
+            name="Cell Culture Count, Seeding & Transfection",
+            category="Cell Biology",
+            description="Hemocytometer count, vessel scaling (96-well to T-175), doubling-time confluency projection, and PEI/RNP prep.",
+            version="1.0.0",
+            sections=[
+                SectionDefinition(
+                    id="cell_count",
+                    title="Hemocytometer & Seeding",
+                    fields=[
+                        FieldDefinition(id="cell_line", label="Cell Line", type="select", options=["HEK293T", "HeLa", "CHO-K1", "U2OS", "K562", "S. cerevisiae"], default="HEK293T"),
+                        FieldDefinition(id="mean_sq_count", label="Mean Cells / Square", type="number", required=True),
+                        FieldDefinition(id="dilution", label="Trypan Dilution Factor", type="number", required=True, default=2.0),
+                        FieldDefinition(id="density_cells_ml", label="Cell Density (cells/mL)", type="formula", formula="mean_sq_count * 10000 * dilution"),
+                    ],
+                ),
+            ],
+        ),
+        CustomExperimentTemplate(
+            id="tpl_proteomics_digest",
+            name="Proteomics In-Solution Digest & MS Prep",
+            category="Proteomics",
+            description="DTT/IAA reduction-alkylation, 7-protease in-silico digest m/z prediction, and Empore C18 StageTip sizing.",
+            version="1.0.0",
+            sections=[
+                SectionDefinition(
+                    id="digest_setup",
+                    title="Sample & Enzyme Inputs",
+                    fields=[
+                        FieldDefinition(id="protease", label="Protease", type="select", options=["trypsin", "lys_c", "arg_c", "asp_n", "glu_c", "chymotrypsin", "pepsin"], default="trypsin"),
+                        FieldDefinition(id="protein_mass_ug", label="Protein Mass (ug)", type="number", required=True, unit="ug"),
+                        FieldDefinition(id="enzyme_ratio", label="Substrate:Enzyme Ratio", type="number", required=True, default=50.0),
+                        FieldDefinition(id="trypsin_ug", label="Protease Mass Needed (ug)", type="formula", unit="ug", formula="protein_mass_ug / enzyme_ratio"),
+                    ],
+                ),
+            ],
+        ),
+    ]
+
+
+def get_all_prebuilt_templates() -> List[CustomExperimentTemplate]:
+    """Return all built-in templates including Phase 6 experimental workflows."""
+    return get_prebuilt_templates() + get_v180_assay_templates()

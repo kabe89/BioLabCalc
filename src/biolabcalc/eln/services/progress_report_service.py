@@ -15,7 +15,7 @@ import logging
 import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
 
@@ -26,8 +26,29 @@ class ProgressReportService:
     """Thread-safe persistent service managing custom lab logs and periodic progress reports."""
 
     def __init__(self, store: Optional[SQLiteStore] = None) -> None:
-        self._store = store or get_sqlite_store()
+        self._explicit_store = store is not None
+        self._store_ref = store or get_sqlite_store()
         self._lock = threading.RLock()
+
+    @property
+    def _store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store_ref
+        return get_sqlite_store()
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "log_entries": self._store.list_entities("custom_log_entry"),
+                "progress_reports": self._store.list_entities("progress_report"),
+            }
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            for item in state.get("log_entries", []):
+                self._store.put_entity("custom_log_entry", item["log_id"], item)
+            for item in state.get("progress_reports", []):
+                self._store.put_entity("progress_report", item["report_id"], item)
 
     # -------------------------------------------------------------------------
     # Custom Log Entries
@@ -365,6 +386,76 @@ class ProgressReportService:
 """
 
     export_report = export_progress_report
+
+    def format_quantitative_summary(
+        self,
+        metrics: Sequence[Any] | Dict[str, Any] | Any,
+        fmt: str = "markdown",
+        title: str = "Quantitative Assay Summary",
+    ) -> str:
+        """Format quantitative assay results (4PL, MM, qPCR, QC, dict) into Markdown or HTML."""
+        rows: List[Tuple[str, str, str]] = []
+
+        def _extract_item(idx: int, obj: Any) -> None:
+            if isinstance(obj, dict):
+                label = str(obj.get("assay") or obj.get("name") or obj.get("model") or f"Result_{idx + 1}")
+                summary_parts = [
+                    f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}"
+                    for k, v in obj.items()
+                    if k not in ("assay", "name") and not isinstance(v, (list, tuple, dict))
+                ]
+                rows.append((label, ", ".join(summary_parts[:6]), str(obj.get("status", "OK"))))
+                return
+            cls_name = type(obj).__name__
+            if hasattr(obj, "ic50_or_ec50"):
+                rows.append((
+                    f"{getattr(obj, 'model', '4PL')} Dose-Response",
+                    f"IC50={obj.ic50_or_ec50:.4g}, R2={getattr(obj, 'r_squared', 0.0):.4f}",
+                    "CONVERGED" if getattr(obj, "converged", True) else "UNCONVERGED",
+                ))
+            elif hasattr(obj, "vmax") and hasattr(obj, "km"):
+                rows.append((
+                    "Enzyme Kinetics",
+                    f"Vmax={obj.vmax:.4g}, Km={obj.km:.4g}, R2={getattr(obj, 'r_squared', 0.0):.4f}",
+                    getattr(obj, "best_mechanism", "MM"),
+                ))
+            elif hasattr(obj, "fold_change") and hasattr(obj, "delta_delta_ct"):
+                rows.append((
+                    f"qPCR ({getattr(obj, 'target_gene', 'Target')})",
+                    f"ddCt={obj.delta_delta_ct:+.3f}, FC={obj.fold_change:.3f}x",
+                    f"p={obj.p_value:.3g}" if getattr(obj, "p_value", None) is not None else "OK",
+                ))
+            elif hasattr(obj, "z_prime"):
+                rows.append((
+                    "Assay QC",
+                    f"Z'={obj.z_prime:.4f}, SSMD={obj.ssmd:.2f}",
+                    str(getattr(obj, "quality_tier", "QC")),
+                ))
+            else:
+                rows.append((cls_name, str(obj)[:120], "RECORDED"))
+
+        items_list = list(metrics) if isinstance(metrics, (list, tuple)) else [metrics]
+        for idx, item in enumerate(items_list):
+            _extract_item(idx, item)
+
+        mode = str(fmt).strip().lower()
+        if mode == "markdown" or mode == "md":
+            lines = [f"### {title}", "", "| Assay / Module | Key Metrics | Status |", "| :--- | :--- | :--- |"]
+            for assay_lbl, met_str, st in rows:
+                lines.append(f"| {assay_lbl} | {met_str} | {st} |")
+            return "\n".join(lines)
+
+        esc = html.escape
+        tr_html = "".join(
+            f"<tr><td>{esc(a)}</td><td>{esc(m_s)}</td><td>{esc(st)}</td></tr>"
+            for a, m_s, st in rows
+        )
+        return (
+            "<div class='biolabcalc-quant-summary'>"
+            f"<h3>{esc(title)}</h3>"
+            "<table><thead><tr><th>Assay / Module</th><th>Key Metrics</th><th>Status</th></tr></thead>"
+            f"<tbody>{tr_html}</tbody></table></div>"
+        )
 
 
 _progress_report_service_instance: Optional[ProgressReportService] = None

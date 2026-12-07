@@ -18,6 +18,18 @@ timepoint_service = get_timepoint_service()
 auth_service = get_auth_service()
 
 
+@router.get("/timers")
+def list_active_timers(current_user: Optional[UserSession] = None) -> Dict[str, Any]:
+    """
+    List all active live timers with real-time computed countdown states.
+
+    Parameter current_user (Optional[UserSession]): Authenticated user.
+    Return Type: Dict[str, Any]
+    """
+    timers = timepoint_service.list_active_timers()
+    return {"status": "success", "count": len(timers), "timers": timers}
+
+
 @router.get("/{entry_id}")
 def get_entry_timepoints(entry_id: str, current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """
@@ -56,6 +68,7 @@ def record_timepoint(payload: Dict[str, Any], current_user: Optional[UserSession
 
 
 @router.post("/timers/start")
+@auth_service.require_permission(PERM_TIMEPOINT_RECORD)
 def start_live_timer(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """
     Start an active live countdown timer.
@@ -73,19 +86,8 @@ def start_live_timer(payload: Dict[str, Any], current_user: Optional[UserSession
     return {"status": "success", "timer": timer.tick()}
 
 
-@router.get("/timers")
-def list_active_timers(current_user: Optional[UserSession] = None) -> Dict[str, Any]:
-    """
-    List all active live timers with real-time computed countdown states.
-
-    Parameter current_user (Optional[UserSession]): Authenticated user.
-    Return Type: Dict[str, Any]
-    """
-    timers = timepoint_service.list_active_timers()
-    return {"status": "success", "count": len(timers), "timers": timers}
-
-
 @router.post("/timers/{timer_id}/stop")
+@auth_service.require_permission(PERM_TIMEPOINT_RECORD)
 def stop_live_timer(timer_id: str, current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """
     Stop and finalize an active live timer.

@@ -173,15 +173,21 @@ class ProteinRecommendationResult:
     warnings: Tuple[str, ...]
 
     def __post_init__(self) -> None:
-        for f in (
-            "recommended_hosts",
-            "recommended_tags",
-            "recommended_cleavage_proteases",
-            "detergent_or_additive_guidance",
-            "warnings",
-        ):
+        for f in ("recommended_hosts", "recommended_tags", "recommended_cleavage_proteases"):
             val = getattr(self, f, ())
-            if not isinstance(val, tuple):
+            if val is None:
+                object.__setattr__(self, f, ())
+            else:
+                object.__setattr__(
+                    self,
+                    f,
+                    tuple(tuple(x) if not isinstance(x, tuple) else x for x in val),
+                )
+        for f in ("detergent_or_additive_guidance", "warnings"):
+            val = getattr(self, f, ())
+            if val is None:
+                object.__setattr__(self, f, ())
+            elif not isinstance(val, tuple):
                 object.__setattr__(self, f, tuple(val))
 
     def _repr_html_(self) -> str:

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from ...services.sequence_service import get_sequence_service
-from ..auth import UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service
 from ..router import Router
 
 router = Router(prefix="/api/sequences")
@@ -32,6 +32,7 @@ def list_sequences(entity_type: Optional[str] = None, current_user: Optional[Use
 
 
 @router.post("")
+@auth_service.require_permission(PERM_ENTRY_CREATE)
 def register_sequence(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
     """
     Register a biological sequence entity and compute its thermodynamic and biophysical profile.

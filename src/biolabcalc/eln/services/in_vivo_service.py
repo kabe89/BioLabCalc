@@ -31,8 +31,35 @@ class InVivoService:
     """Thread-safe persistent service managing in-vivo mouse models and ARRIVE 2.0 experiments."""
 
     def __init__(self, store: Optional[SQLiteStore] = None) -> None:
-        self._store = store or get_sqlite_store()
+        self._explicit_store = store is not None
+        self._store_ref = store or get_sqlite_store()
         self._lock = threading.RLock()
+
+    @property
+    def _store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store_ref
+        return get_sqlite_store()
+
+    def export_state_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "strains": self._store.list_entities("mouse_strain"),
+                "subjects": self._store.list_entities("mouse_subject"),
+                "observations": self._store.list_entities("mouse_observation"),
+                "experiments": self._store.list_entities("mouse_experiment"),
+            }
+
+    def import_state_dict(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            for item in state.get("strains", []):
+                self._store.put_entity("mouse_strain", item["strain_id"], item)
+            for item in state.get("subjects", []):
+                self._store.put_entity("mouse_subject", item["subject_id"], item)
+            for item in state.get("observations", []):
+                self._store.put_entity("mouse_observation", item["observation_id"], item)
+            for item in state.get("experiments", []):
+                self._store.put_entity("mouse_experiment", item["experiment_id"], item)
 
     def create_strain(
         self,

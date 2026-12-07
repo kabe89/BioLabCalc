@@ -1,0 +1,80 @@
+name: Track GitHub Clone & View Traffic
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-traffic:
+    name: Update Daily Clone & View Traffic
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main repository
+        uses: actions/checkout@v4
+
+      - name: Check TRAFFIC_TOKEN availability
+        id: token_check
+        env:
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+        run: |
+          if [ -z "$TRAFFIC_TOKEN" ]; then
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+            echo "TRAFFIC_TOKEN secret is not set; skipping traffic tracker cleanly."
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python
+        if: steps.token_check.outputs.has_token == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Checkout or initialize traffic-data orphan branch
+        if: steps.token_check.outputs.has_token == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin traffic-data >/dev/null 2>&1; then
+            git fetch origin traffic-data
+            git worktree add traffic_out origin/traffic-data
+            cd traffic_out
+            git checkout -B traffic-data
+          else
+            mkdir -p traffic_out
+            cd traffic_out
+            git init
+            git checkout --orphan traffic-data
+            git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+
+      - name: Aggregate traffic stats and render badges/SVG charts
+        if: steps.token_check.outputs.has_token == 'true'
+        env:
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python scripts/update_traffic_stats.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --history traffic_out/traffic_history.json \
+            --badges-dir traffic_out/badges
+
+      - name: Commit and push updated traffic-data branch
+        if: steps.token_check.outputs.has_token == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd traffic_out
+          git add traffic_history.json badges/
+          if git diff --staged --quiet; then
+            echo "Traffic stats unchanged. Nothing to commit."
+          else
+            git commit -m "chore(traffic): update daily clone/view history and SVG charts [skip ci]"
+            git push origin traffic-data
+          fi

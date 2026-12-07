@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ...services.custom_experiment_service import get_custom_experiment_service
-from ..auth import UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, PERM_SOP_CREATE, UserSession, get_auth_service
 from ..router import Router
 
 router = Router(prefix="/api/v1/custom-experiments")
@@ -39,6 +39,7 @@ def list_templates(
 
 
 @router.post("/templates")
+@auth_service.require_permission(PERM_SOP_CREATE)
 def register_template(
     payload: Dict[str, Any],
     current_user: Optional[UserSession] = None,
@@ -103,6 +104,7 @@ def export_template(
 
 
 @router.post("/templates/import")
+@auth_service.require_permission(PERM_SOP_CREATE)
 def import_template(
     payload: Dict[str, Any],
     current_user: Optional[UserSession] = None,
@@ -120,6 +122,7 @@ def import_template(
 
 
 @router.post("/entries")
+@auth_service.require_permission(PERM_ENTRY_CREATE)
 def create_entry(
     payload: Dict[str, Any],
     current_user: Optional[UserSession] = None,
@@ -141,7 +144,7 @@ def create_entry(
     title = payload.get("title", "Custom Experiment Entry")
     campaign_id = payload.get("campaign_id")
     form_data = payload.get("form_data", {})
-    operator_id = payload.get("operator_id") or (current_user.username if current_user else "active_researcher")
+    operator_id = (current_user.username if current_user else None) or payload.get("operator_id") or "active_researcher"
 
     try:
         entry = custom_service.create_entry(

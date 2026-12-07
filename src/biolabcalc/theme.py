@@ -9,6 +9,7 @@ visualizers, printable protocols, and reports.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -56,7 +57,7 @@ class ThemeConfig:
         object.__setattr__(self, "hairline_hex", _normalize_hex(self.hairline_hex, "#E2E8F0"))
         try:
             scale = float(self.font_scale)
-            if scale <= 0.2 or scale >= 5.0:
+            if not math.isfinite(scale) or scale <= 0.2 or scale >= 5.0:
                 scale = 1.0
         except (ValueError, TypeError):
             scale = 1.0

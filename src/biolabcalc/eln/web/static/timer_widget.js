@@ -47,9 +47,12 @@ export class TimerWidget {
       targetDurationSec: 14400, // 4 hours for IPTG induction
       mode: 'countdown',
       stepName: 'IPTG Induction (0.5 mM, 37°C)',
+      entryId: null,
+      apiClient: null,
       onTimepointStamped: null,
       onTimerExpired: null
     }, options);
+    this.activeTimerId = null;
 
     // State Variables
     this.mode = this.options.mode; // 'countdown' or 'elapsed'
@@ -125,10 +128,45 @@ export class TimerWidget {
 
     const badgeEl = this.container.querySelector('#timer-step-badge');
     if (badgeEl) {
-      badgeEl.textContent = this.options.stepName || '';
+      badgeEl.textContent = this.options.stepName;
     }
 
     this._bindDomEvents();
+  }
+
+  _escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>"']/g, (m) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }[m]));
+  }
+
+  async hydrateFromBackend(entryId = null) {
+    if (!this.options.apiClient) return null;
+    const targetEntryId = entryId || this.options.entryId;
+    if (targetEntryId) {
+      this.options.entryId = targetEntryId;
+    }
+    const [tpResp, timersResp] = await Promise.all([
+      targetEntryId ? this.options.apiClient.getTimepoints(targetEntryId).catch(() => null) : Promise.resolve(null),
+      this.options.apiClient.listTimers().catch(() => null)
+    ]);
+    if (tpResp && Array.isArray(tpResp.timepoints)) {
+      this.timepoints = tpResp.timepoints.slice();
+    } else if (Array.isArray(tpResp)) {
+      this.timepoints = tpResp.slice();
+    }
+    if (timersResp && Array.isArray(timersResp.timers) && timersResp.timers.length > 0) {
+      const running = timersResp.timers.find((t) => !t.stopped_at && t.status !== 'stopped');
+      if (running) {
+        this.activeTimerId = running.timer_id || running.id || null;
+      }
+    }
+    return { timepoints: this.timepoints, timers: timersResp };
   }
 
   /**
@@ -219,6 +257,22 @@ export class TimerWidget {
 
     const btnToggle = this.container.querySelector('#btn-timer-toggle');
     if (btnToggle) btnToggle.textContent = 'Pause';
+
+    if (this.options.apiClient) {
+      Promise.resolve(
+        this.options.apiClient.startTimer({
+          entry_id: this.options.entryId || 'ENTRY-UNBOUND',
+          label: this.options.stepName,
+          target_seconds: this.targetDurationSec
+        })
+      ).then((res) => {
+        if (res && (res.timer_id || res.id)) {
+          this.activeTimerId = res.timer_id || res.id;
+        }
+      }).catch((err) => {
+        console.warn('[TimerWidget] Failed to persist timer start:', err);
+      });
+    }
   }
 
   /**
@@ -234,6 +288,15 @@ export class TimerWidget {
 
     const btnToggle = this.container.querySelector('#btn-timer-toggle');
     if (btnToggle) btnToggle.textContent = 'Resume';
+
+    if (this.options.apiClient && this.activeTimerId) {
+      const tid = this.activeTimerId;
+      Promise.resolve(
+        this.options.apiClient.stopTimer(tid, { elapsed_seconds: this.elapsedSec })
+      ).catch((err) => {
+        console.warn('[TimerWidget] Failed to persist timer stop:', err);
+      });
+    }
   }
 
   /**
@@ -395,6 +458,21 @@ export class TimerWidget {
     };
 
     this.timepoints.push(timepoint);
+
+    if (this.options.apiClient) {
+      Promise.resolve(
+        this.options.apiClient.recordTimepoint({
+          entry_id: this.options.entryId || 'ENTRY-UNBOUND',
+          label: timepoint.label,
+          parameter: paramName,
+          value: paramValue,
+          elapsed_seconds: actualSec,
+          target_seconds: targetSec
+        })
+      ).catch((err) => {
+        console.warn('[TimerWidget] Failed to persist timepoint:', err);
+      });
+    }
 
     if (typeof this.options.onTimepointStamped === 'function') {
       this.options.onTimepointStamped(timepoint);

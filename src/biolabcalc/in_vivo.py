@@ -36,7 +36,9 @@ class MouseStrainModel:
     vendor_or_source: str = "Jackson Laboratory"
 
     def __post_init__(self):
-        if isinstance(self.modified_alleles, (list, set, tuple)):
+        if self.modified_alleles is None:
+            object.__setattr__(self, "modified_alleles", ())
+        elif not isinstance(self.modified_alleles, tuple):
             object.__setattr__(self, "modified_alleles", tuple(self.modified_alleles))
 
 
@@ -85,7 +87,9 @@ class MouseObservation:
     def __post_init__(self):
         for f in ("clinical_signs", "endpoint_reasons"):
             val = getattr(self, f, ())
-            if isinstance(val, (list, set, tuple)):
+            if val is None:
+                object.__setattr__(self, f, ())
+            elif not isinstance(val, tuple):
                 object.__setattr__(self, f, tuple(val))
 
 
@@ -111,7 +115,9 @@ class MouseExperimentRecord:
     def __post_init__(self):
         for f in ("cohorts", "subjects", "observations", "harvested_tissue_tube_ids"):
             val = getattr(self, f, ())
-            if isinstance(val, (list, set, tuple)):
+            if val is None:
+                object.__setattr__(self, f, ())
+            elif not isinstance(val, tuple):
                 object.__setattr__(self, f, tuple(val))
 
 
@@ -139,12 +145,12 @@ def calculate_mouse_dose(
     MouseDoseCalculation
         Frozen dataclass with required dose, volume in µL, and route safety warnings.
     """
-    if weight_g <= 0:
-        raise ValueError("Mouse weight must be greater than zero.")
-    if dose_mg_kg <= 0:
-        raise ValueError("Dose must be greater than zero.")
-    if stock_conc_mg_ml <= 0:
-        raise ValueError("Stock concentration must be greater than zero.")
+    if not math.isfinite(weight_g) or weight_g <= 0:
+        raise ValueError("Mouse weight must be finite and greater than zero.")
+    if not math.isfinite(dose_mg_kg) or dose_mg_kg <= 0:
+        raise ValueError("Dose must be finite and greater than zero.")
+    if not math.isfinite(stock_conc_mg_ml) or stock_conc_mg_ml <= 0:
+        raise ValueError("Stock concentration must be finite and greater than zero.")
 
     route_norm = route.strip().upper()
     weight_kg = weight_g / 1000.0
@@ -208,10 +214,10 @@ def evaluate_mouse_welfare(
     subject_id : str, default 'mouse_1'
         Animal identifier.
     """
-    if baseline_weight_g <= 0:
-        raise ValueError("Baseline weight must be greater than zero.")
-    if current_weight_g <= 0:
-        raise ValueError("Current weight must be positive.")
+    if not math.isfinite(baseline_weight_g) or baseline_weight_g <= 0:
+        raise ValueError("Baseline weight must be finite and greater than zero.")
+    if not math.isfinite(current_weight_g) or current_weight_g <= 0:
+        raise ValueError("Current weight must be finite and positive.")
 
     signs_tuple = tuple(clinical_signs) if clinical_signs else ()
     weight_change_pct = ((current_weight_g - baseline_weight_g) / baseline_weight_g) * 100.0

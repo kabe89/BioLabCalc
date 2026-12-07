@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ...gels import LADDER_CATALOG
 from .audit_service import get_audit_service
+from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
 
 
 @dataclass
@@ -157,16 +158,60 @@ class GelService:
     sizing, and relational database linkage across multi-modal analytical records.
     """
 
-    def __init__(self, storage_path: Optional[str] = None) -> None:
+    def __init__(self, storage_path: Optional[str] = None, store: Optional[SQLiteStore] = None) -> None:
         """
-        Initialize GelService in-memory repository and audit ledger, optionally loading persisted gels.
+        Initialize GelService with SQLite persistence and optional JSON state file.
         """
         self._lock = threading.RLock()
         self._gels: Dict[str, GelRecord] = {}
         self._audit_service = get_audit_service()
         self._storage_path = storage_path or os.environ.get("BIOLABCALC_GEL_STORE")
+        self._explicit_store = store is not None
+        self._store = store or get_sqlite_store()
+        self._reload_from_store()
         if self._storage_path and os.path.exists(self._storage_path):
             self.load_state(self._storage_path)
+
+    def _sync_store(self) -> SQLiteStore:
+        if self._explicit_store:
+            return self._store
+        current = get_sqlite_store()
+        if current is not self._store:
+            self._store = current
+            self._reload_from_store()
+        return self._store
+
+    @staticmethod
+    def _gel_from_dict(g_data: Dict[str, Any]) -> GelRecord:
+        calib = None
+        if g_data.get("calibration"):
+            calib = LadderCalibrationResult(**g_data["calibration"])
+        lanes = []
+        for l_data in g_data.get("lanes", []):
+            bands = [GelBandMeasurement(**b) for b in l_data.get("bands", [])]
+            l_copy = dict(l_data)
+            l_copy["bands"] = bands
+            lanes.append(GelLane(**l_copy))
+        return GelRecord(
+            gel_id=g_data["gel_id"],
+            title=g_data.get("title", ""),
+            gel_type=g_data.get("gel_type", "sds_page"),
+            percentage=float(g_data.get("percentage", 12.0)),
+            calibration=calib,
+            lanes=lanes,
+            image_uri=g_data.get("image_uri"),
+            created_by=g_data.get("created_by", "unknown"),
+            created_at=g_data.get("created_at", ""),
+        )
+
+    def _reload_from_store(self) -> None:
+        self._gels.clear()
+        try:
+            for g_data in self._store.list_entities("gel_record"):
+                gel = self._gel_from_dict(g_data)
+                self._gels[gel.gel_id] = gel
+        except Exception:
+            pass
 
     def _auto_save(self) -> None:
         if self._storage_path:
@@ -174,31 +219,16 @@ class GelService:
 
     def export_state_dict(self) -> Dict[str, Any]:
         with self._lock:
+            self._sync_store()
             return {"gels": [g.to_dict() for g in self._gels.values()]}
 
     def import_state_dict(self, state: Dict[str, Any]) -> None:
         with self._lock:
+            store = self._sync_store()
             for g_data in state.get("gels", []):
-                calib = None
-                if g_data.get("calibration"):
-                    calib = LadderCalibrationResult(**g_data["calibration"])
-                lanes = []
-                for l_data in g_data.get("lanes", []):
-                    bands = [BandAnnotation(**b) for b in l_data.get("bands", [])]
-                    l_copy = dict(l_data)
-                    l_copy["bands"] = bands
-                    lanes.append(GelLane(**l_copy))
-                self._gels[g_data["gel_id"]] = GelRecord(
-                    gel_id=g_data["gel_id"],
-                    title=g_data.get("title", ""),
-                    gel_type=g_data.get("gel_type", "sds_page"),
-                    percentage=float(g_data.get("percentage", 12.0)),
-                    calibration=calib,
-                    lanes=lanes,
-                    image_uri=g_data.get("image_uri"),
-                    created_by=g_data.get("created_by", "unknown"),
-                    created_at=g_data.get("created_at", ""),
-                )
+                gel = self._gel_from_dict(g_data)
+                self._gels[gel.gel_id] = gel
+                store.put_entity("gel_record", gel.gel_id, gel.to_dict())
 
     def save_state(self, filepath: Optional[str] = None) -> str:
         """Persist gel records atomically to disk."""
@@ -357,6 +387,7 @@ class GelService:
         Return Type: GelRecord
         """
         with self._lock:
+            store = self._sync_store()
             gel_id = f"GEL-{uuid.uuid4().hex[:8].upper()}"
             now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -376,6 +407,7 @@ class GelService:
                 created_at=now_iso,
             )
             self._gels[gel_id] = gel
+            store.put_entity("gel_record", gel_id, gel.to_dict())
 
             self._audit_service.record_event(
                 entity_type="gel",
@@ -424,6 +456,7 @@ class GelService:
         Return Type: GelLane
         """
         with self._lock:
+            store = self._sync_store()
             gel = self._gels.get(gel_id)
             if not gel:
                 raise KeyError(f"Gel record '{gel_id}' not found.")
@@ -470,6 +503,8 @@ class GelService:
             else:
                 gel.lanes.append(lane)
 
+            store.put_entity("gel_record", gel_id, gel.to_dict())
+
             self._audit_service.record_event(
                 entity_type="gel",
                 entity_id=gel_id,
@@ -495,6 +530,7 @@ class GelService:
         Return Type: Optional[GelRecord]
         """
         with self._lock:
+            self._sync_store()
             return self._gels.get(gel_id)
 
     def clear_for_testing(self) -> None:
@@ -503,6 +539,12 @@ class GelService:
 
         """
         with self._lock:
+            store = self._sync_store()
+            for gid in list(self._gels.keys()):
+                try:
+                    store.delete_entity("gel_record", gid)
+                except Exception:
+                    pass
             self._gels.clear()
 
 

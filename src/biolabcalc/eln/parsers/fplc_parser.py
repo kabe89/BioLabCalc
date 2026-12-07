@@ -590,24 +590,29 @@ class FPLCParser:
         Returns:
             FPLCResult: Aggregated result.
         """
+        from biolabcalc.eln.parsers import _safe_zip_read, _validate_zip_member_name
+
+        running_total = [0]
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for info in zf.infolist():
+                _validate_zip_member_name(info.filename)
             namelist = zf.namelist()
             # Search for primary CSV or XML inside archive
             csv_candidates = [n for n in namelist if n.lower().endswith(".csv")]
             if csv_candidates:
                 # Prefer chromatogram or curve CSV
                 pref = next((n for n in csv_candidates if "chrom" in n.lower() or "curve" in n.lower()), csv_candidates[0])
-                with zf.open(pref) as cf:
-                    res = cls._parse_csv(cf.read())
-                    res.file_format = "UNICORN_ZIP"
-                    return res
+                payload = _safe_zip_read(zf, pref, running_total=running_total)
+                res = cls._parse_csv(payload)
+                res.file_format = "UNICORN_ZIP"
+                return res
 
             asc_candidates = [n for n in namelist if n.lower().endswith(".asc")]
             if asc_candidates:
-                with zf.open(asc_candidates[0]) as af:
-                    res = cls._parse_asc(af.read())
-                    res.file_format = "UNICORN_ZIP"
-                    return res
+                payload = _safe_zip_read(zf, asc_candidates[0], running_total=running_total)
+                res = cls._parse_asc(payload)
+                res.file_format = "UNICORN_ZIP"
+                return res
 
         # Fallback empty result
         return cls._create_synthetic_result("UNICORN_ZIP")
