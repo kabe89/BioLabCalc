@@ -13,7 +13,9 @@ import sys
 import json
 import logging
 import posixpath
+import socket
 import threading
+import time
 import webbrowser
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 try:
@@ -135,7 +137,6 @@ def launch_eln_server(
         app = create_app(static_dir=static_dir, templates_dir=templates_dir)
 
         if effective_port == 0:
-            import socket
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.bind((effective_host, 0))
                 effective_port = s.getsockname()[1]
@@ -156,6 +157,14 @@ def launch_eln_server(
         else:
             t = threading.Thread(target=run_uvicorn, daemon=True)
             t.start()
+            probe_host = "127.0.0.1" if effective_host in ("0.0.0.0", "") else effective_host
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and t.is_alive():
+                try:
+                    with socket.create_connection((probe_host, effective_port), timeout=0.1):
+                        break
+                except OSError:
+                    time.sleep(0.02)
             if effective_open_browser:
                 threading.Timer(1.0, lambda: webbrowser.open(server_url)).start()
 
