@@ -93,7 +93,7 @@ Modern life science research laboratories operate under significant friction:
 
 ## 📊 Feature Comparison Matrix
 
-| Capability / Dimension | BioLabCalc (v1.5.0) | Proprietary Cloud ELNs (Benchling, LabArchives) | Generic Spreadsheets (Excel / Sheets) |
+| Capability / Dimension | BioLabCalc (v1.6.0) | Proprietary Cloud ELNs (Benchling, LabArchives) | Generic Spreadsheets (Excel / Sheets) |
 | :--- | :---: | :---: | :---: |
 | **Server Requirements** | **Zero (Runs locally / offline)** | Dedicated cloud infrastructure | Local application |
 | **Offline / Air-Gapped Support**| **100% Native (No internet needed)** | Requires active internet connection | Local only |
@@ -780,6 +780,7 @@ In addition to molecular cloning, IVT, and the local ELN, BioLabCalc includes ze
 * **MIQE qPCR & Western Blot Densitometry (`biolabcalc.qpcr`, `biolabcalc.densitometry`)**: Livak $\Delta\Delta C_t$, Pfaffl efficiency-corrected ratios, melt-curve $-dF/dT$ $T_m$ & primer-dimer flagging, MIQE audit thresholds, 1D baseline-subtracted lane IOD, housekeeping normalization, and Bio-Rad `.scn`/`.1sc` multi-lane quantitation (`qpcr`, `densitometry`).
 * **NGS Prep & Cell Culture (`biolabcalc.ngs_prep`, `biolabcalc.cell_culture`)**: Qubit-to-nM conversion, Y-adapter stoichiometry, single & double-sided SPRI cleanup, Hamming-distance & Illumina 2-channel `G` dark-cycle multiplex pooling, hemocytometer viability, 8+ vessel seeding scales, PEI/Lipofectamine transfection, and Cas9 RNP assembly (`ngs-molarity`, `ngs-pool`, `cell-count`, `cell-seed`).
 * **Isothermal Amplification & Proteomics (`biolabcalc.isothermal`, `biolabcalc.proteomics`)**: 10X LAMP primer mixes with phenol-red Tris buffer alerts, Phi29 RCA, RPA primer QC, and 7-protease in-silico cleavage with proline block, carbamidomethyl-C/Met-ox shifts, $m/z$ ($z=+1..+4$), GRAVY, and C18 StageTip sizing (`lamp`, `rpa-check`, `proteomics-digest`).
+* **Ligand Binding, Tight-Binding & Thermal Shift DSF (`biolabcalc.binding_kinetics`, `biolabcalc.thermal_shift`)**: One-site & nonspecific equilibrium binding, Morrison (1969) quadratic tight-binding solver, 1:1 Langmuir SPR/BLI kinetics with $\Delta G^\circ$, Savitzky-Golay derivative $T_m$, Boltzmann two-state DSF fitting, and $\Delta T_m$ Welch significance testing.
 * **11-Tab Printable Excel Workbook**: `excel-template` adds `Dose_Response_4PL`, `Enzyme_Kinetics`, `qPCR_ddCt`, and `NGS_Pooling` worksheets alongside the core 7 biochemical tabs.
 
 ---
@@ -806,20 +807,16 @@ Comprehensive documentation, scientific derivations, and deployment guides are h
 
 ## 🔮 Planned Features & Strategic Roadmap
 
-With **v1.5.0** delivering the minimalist theme system, plugin architecture, multi-polymerase IVT, DNA backbone customization, protein expression recommender, PCR kinetics/protocols, enzyme-supported SDS-PAGE, ARRIVE 2.0 in vivo mouse tracking, ELN progress reports, and purchase logging, the consolidated remaining roadmap focuses on four tracks:
+With **v1.6.0** delivering ELN security/routing/SQLite hardening, live REST web wiring, 11 pure-Python quantitative assay & biophysics modules (`dose_response`, `stats_qc`, `enzyme_kinetics`, `qpcr`, `densitometry`, `ngs_prep`, `cell_culture`, `isothermal`, `proteomics`, `binding_kinetics`, `thermal_shift`), 63 CLI subcommands, an 11-tab Excel workbook, and automated traffic tracking, the remaining roadmap focuses on four tracks:
 
-### 1. ELN Security, Routing & QA Hardening (Next Patch)
-* **Route & RBAC Hardening**: Fix `/api/timepoints/timers` route ordering before `/{entry_id}`, enforce `@auth_service.require_permission` on timer/approval mutations, tighten `BlobStore` 64-hex SHA-256 path validation, enforce configured `cors_origins` in `api/app.py`, and remove synthetic OCR fallback text when OCR backends are unavailable.
-* **Developer & Browser QA**: Add Ruff + `pre-commit` hooks and optional Playwright headless browser smoke tests (`[qa]`) for theme switching, REST persistence, and `@media print` layouts.
+### 1. Developer & Browser QA Automation
+* **Linting & Browser Smoke Tests**: Add Ruff + `pre-commit` hooks and optional Playwright headless browser smoke tests (`[qa]`) for theme switching, REST persistence, and `@media print` layouts.
 
-### 2. Expanded Scientific Assay Modules (`v1.6.0+`)
-* **Next-Generation Sequencing (NGS) Library Prep**: Automated fragmentation sizing, adapter-to-insert molar ratios, magnetic SPRI bead double-sided cleanup ratios, and Bioanalyzer QC pooling.
-* **CRISPR-Cas9 sgRNA Guide Design**: On-target and off-target scoring with Doench (2016) heuristics.
-* **ELISA 4-Parameter Logistic (4PL) Regression**: Sigmoidal standard curve fitting, $EC_{50}$ calculation, and automated concentration interpolation for immunoassays.
-* **Cell Viability & Cytotoxicity Regressions**: Background-corrected MTT, CCK-8, and AlamarBlue survival curves with automatic $IC_{50}$ estimation.
-* **Isothermal Nucleic Acid Amplification**: Protocol calculators for Loop-Mediated Isothermal Amplification (LAMP/RT-LAMP) and Rolling Circle Amplification (RCA).
-* **Quantitative Western Blot Densitometry**: Normalized densitometric ratio calculation against housekeeping controls (GAPDH, β-actin, α-tubulin).
-* **Proteomics Enzymatic Digestion**: Trypsin and Lys-C cleavage scheduling, missed cleavage tracking, and stage-tip desalting calculations.
+### 2. Next-Generation Biophysics, CRISPR & Chromatography (`v1.7.0+`)
+* **CRISPR-Cas9 sgRNA & Mutagenesis Design**: Multi-nuclease PAM scanning, Doench-2016 scoring, local off-target checks, and QuikChange/Q5 SDM primer design.
+* **Patch-Clamp Electrophysiology & Microplate Reader Engine**: Bi-exponential desensitization kinetics, Nernst/GHK potentials, 96/384-well matrix parsing, and spatial edge-effect audits.
+* **Flow Cytometry (FCS 3.0/3.1) & Analytical Chromatography**: Pure-Python FCS binary parsing, spillover compensation, SEC oligomer calibration, and USP peak quality metrics.
+* **Interactive Assay Workbench & Reproducible Bundles**: Client-side 96/384-well heatmap explorer and SHA-256 verified `.blcbundle.zip` experiment archives.
 
 ### 3. Enterprise Authentication & Access Control
 * **Credential-Based Session Logins**: Form-based authentication (`/login`) with secure session tokens and password rotation.
@@ -919,7 +916,7 @@ If you use BioLabCalc in your scientific research, molecular biology calculation
   title = {BioLabCalc: A Pure-Python Molecular Biology, Biophysics, and Laboratory Automation Engine},
   year = {2026},
   url = {https://github.com/kabe89/BioLabCalc},
-  version = {1.5.0}
+  version = {1.6.0}
 }
 ```
 

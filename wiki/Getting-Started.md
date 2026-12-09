@@ -7,7 +7,7 @@ This guide covers system prerequisites, installation methods, environment config
 ## 📋 System Requirements
 
 * **Operating System**: Linux, macOS, or Windows (10/11 / Server).
-* **Python Version**: Python 3.8, 3.9, 3.10, 3.11, or 3.12.
+* **Python Version**: Python 3.8–3.15.
 * **Core Dependencies**: Zero required external binary dependencies for core mathematical, stoichiometric, and biophysical calculations.
 * **Optional Features**:
   * `openpyxl`: Required for `.xlsx` workbook generation and batch spreadsheet processing.
@@ -74,7 +74,7 @@ biolabcalc --version
 
 Output:
 ```text
-BioLabCalc 0.4.0
+BioLabCalc 1.6.0
 ```
 
 Run a quick test calculation:

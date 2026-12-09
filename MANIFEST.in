@@ -18,3 +18,5 @@ recursive-include paper *.md *.bib
 exclude testing_config.yaml
 exclude scripts/patch_tests_syspath.py
 exclude scripts/step2_verify.py
+exclude scripts/test_python_matrix.py
+exclude scripts/windows_ast.py

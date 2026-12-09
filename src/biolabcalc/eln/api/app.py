@@ -26,7 +26,7 @@ from .websocket_manager import get_websocket_manager, validate_websocket_origin
 try:
     from ... import __version__ as _PACKAGE_VERSION
 except ImportError:
-    _PACKAGE_VERSION = "1.5.0"
+    _PACKAGE_VERSION = "1.6.0"
 
 logger = logging.getLogger("biolabcalc.eln.api")
 

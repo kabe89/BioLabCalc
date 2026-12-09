@@ -34,7 +34,10 @@ class TestDocSyncV160(unittest.TestCase):
         self.assertNotIn("Optional scientific extensions (`numpy`, `openpyxl`, `biopython`, `matplotlib`)", readme)
 
     def test_ai_docs_map_includes_all_phase6_subcommands_and_modules(self) -> None:
-        cli_map = (REPO_ROOT / ".ai_docs" / "CLI_AND_MODULE_MAP.md").read_text(encoding="utf-8")
+        map_path = REPO_ROOT / ".ai_docs" / "CLI_AND_MODULE_MAP.md"
+        if not map_path.is_file() and not (REPO_ROOT / ".git").exists():
+            self.skipTest(".ai_docs/CLI_AND_MODULE_MAP.md is omitted from unpacked sdist")
+        cli_map = map_path.read_text(encoding="utf-8")
         for cmd in (
             "dose-response", "elisa", "viability", "stats-qc", "kinetics",
             "qpcr", "densitometry", "ngs-molarity", "ngs-pool",
@@ -50,6 +53,9 @@ class TestDocSyncV160(unittest.TestCase):
             self.assertIn(f"`{mod}`", cli_map)
 
     def test_update_ai_docs_check_exits_zero(self) -> None:
+        map_path = REPO_ROOT / ".ai_docs" / "CLI_AND_MODULE_MAP.md"
+        if not map_path.is_file() and not (REPO_ROOT / ".git").exists():
+            self.skipTest(".ai_docs/CLI_AND_MODULE_MAP.md is omitted from unpacked sdist")
         res = subprocess.run(
             [sys.executable, str(REPO_ROOT / "scripts" / "update_ai_docs.py"), "--check"],
             cwd=str(REPO_ROOT),

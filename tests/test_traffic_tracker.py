@@ -222,7 +222,10 @@ class TestTrafficTracker(unittest.TestCase):
         self.assertIn("#0f172a", dark)
 
     def test_traffic_tracker_workflow_exists_and_well_formed(self) -> None:
-        wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "traffic-tracker.yml"
+        repo_root = Path(__file__).resolve().parent.parent
+        wf = repo_root / ".github" / "workflows" / "traffic-tracker.yml"
+        if not wf.is_file() and not (repo_root / ".git").exists():
+            self.skipTest(".github/workflows is omitted from unpacked sdist")
         self.assertTrue(wf.is_file())
         txt = wf.read_text(encoding="utf-8")
         self.assertIn("0 6 * * *", txt)
