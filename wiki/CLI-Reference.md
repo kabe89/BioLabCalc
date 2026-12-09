@@ -1,6 +1,6 @@
 # Command-Line Interface (CLI) Reference
 
-BioLabCalc provides a command-line interface via the `biolabcalc` binary. The CLI provides 34 specialized subcommands spanning molecular biology calculations, protocol planning, image processing, spreadsheet generation, and web-based laboratory interfaces.
+BioLabCalc provides a command-line interface via the `biolabcalc` binary. The CLI provides 63 specialized subcommands spanning molecular biology calculations, quantitative assays, biophysics, protocol planning, image processing, spreadsheet generation, and web-based laboratory interfaces.
 
 ```bash
 biolabcalc <subcommand> [options]
@@ -17,7 +17,7 @@ biolabcalc <subcommand> --help
 
 | Flag | Parameter | Description |
 | :--- | :--- | :--- |
-| `-V` | `--version` | Display BioLabCalc package version (`biolabcalc 0.4.0`) and exit |
+| `-V` | `--version` | Display BioLabCalc package version (`biolabcalc 1.6.0`) and exit |
 | `-q` | `--quiet` | Quiet mode: suppress startup banners, decorative ASCII borders, and header bars |
 | `-h` | `--help` | Show command-line options and usage summary |
 
@@ -78,6 +78,27 @@ Subcommands performing biophysical or protocol calculations (`pcr`, `ivt`, `prot
 | [`clone-gene`](#40-clone-gene) | Cloning | Automated expression plasmid design with frame sync and 7-point audit |
 | [`interactive-plasmid`](#41-interactive-plasmid) | Visualization | Launches TEA interactive SVG circular plasmid workbench in browser |
 | [`print-protocol`](#42-print-protocol) | Protocols | Generates printable benchtop companion with master mix overage and plate map |
+| [`aptamer`](#43-quantitative-assays-multi-omics--v160-subcommands) | Biophysics | SELEX counter-selection modeling and aptamer structure scoring |
+| [`plate`](#43-quantitative-assays-multi-omics--v160-subcommands) | Automation | Generates liquid-handling microplate pipetting maps |
+| [`scn`](#43-quantitative-assays-multi-omics--v160-subcommands) | Cloning | Orchestrates Bio-Rad `.scn` gel-to-cloning workflows |
+| [`protein-recommend`](#43-quantitative-assays-multi-omics--v160-subcommands) | Protein Science | Recommends expression host, affinity tag, protease, and buffer strategy |
+| [`pcr-protocol`](#43-quantitative-assays-multi-omics--v160-subcommands) | Protocols | Generates full thermocycling and benchtop PCR protocols |
+| [`sds-page`](#43-quantitative-assays-multi-omics--v160-subcommands) | Electrophoresis | Simulates protein SDS-PAGE migration and protease cleavage bands |
+| [`mouse`](#43-quantitative-assays-multi-omics--v160-subcommands) | Preclinical | In vivo mouse dosing, humane welfare checks, and ARRIVE 2.0 reports |
+| [`dose-response`](#43-quantitative-assays-multi-omics--v160-subcommands) | Quantitative Assays | 4PL / 5PL sigmoidal regression for IC50 / EC50 and Hill slope |
+| [`elisa`](#43-quantitative-assays-multi-omics--v160-subcommands) | Quantitative Assays | Inverse 4PL / 5PL ELISA standard interpolation with LLOQ/ULOQ flags |
+| [`viability`](#43-quantitative-assays-multi-omics--v160-subcommands) | Quantitative Assays | MTT / CCK-8 / AlamarBlue viability normalization and IC50 |
+| [`stats-qc`](#43-quantitative-assays-multi-omics--v160-subcommands) | Biostatistics | Welch t-test, Mann-Whitney U, ANOVA + BH FDR, Grubbs, and Z'-factor QC |
+| [`kinetics`](#43-quantitative-assays-multi-omics--v160-subcommands) | Enzymology | Michaelis-Menten, substrate inhibition, and Cheng-Prusoff Ki |
+| [`qpcr`](#43-quantitative-assays-multi-omics--v160-subcommands) | Gene Expression | MIQE-compliant Livak ddCt, Pfaffl efficiency ratios, and melt-curve Tm |
+| [`densitometry`](#43-quantitative-assays-multi-omics--v160-subcommands) | Imaging | 1D gel band IOD quantification and Western blot housekeeping normalization |
+| [`ngs-molarity`](#43-quantitative-assays-multi-omics--v160-subcommands) | NGS Prep | Qubit/TapeStation library molarity conversion (nM) |
+| [`ngs-pool`](#43-quantitative-assays-multi-omics--v160-subcommands) | NGS Prep | Multiplex pooling with Hamming collision and 2-channel dark-cycle QC |
+| [`cell-count`](#43-quantitative-assays-multi-omics--v160-subcommands) | Cell Culture | Hemocytometer cell density and trypan blue viability |
+| [`cell-seed`](#43-quantitative-assays-multi-omics--v160-subcommands) | Cell Culture | Multi-vessel seeding planner (96-well to T-175) |
+| [`lamp`](#43-quantitative-assays-multi-omics--v160-subcommands) | Isothermal | 10X LAMP primer mix and colorimetric Tris buffer warning |
+| [`rpa-check`](#43-quantitative-assays-multi-omics--v160-subcommands) | Isothermal | RPA 30–35 nt primer QC validation |
+| [`proteomics-digest`](#43-quantitative-assays-multi-omics--v160-subcommands) | Proteomics | 7-protease in-silico cleavage, PTM mass shifts, m/z, and GRAVY |
 
 ---
 
@@ -1590,6 +1611,29 @@ biolabcalc print-protocol \
 * `--project <ID>`: Project or grant identifier.
 * `--protocol-id <ID>`: Standard operating procedure ID (default: `'SOP-BIO-01'`).
 * `--open-browser`: Automatically open the rendered protocol in the default web browser.
+
+---
+
+### 43. Quantitative Assays, Multi-Omics & v1.6.0 Subcommands
+
+BioLabCalc v1.6.0 adds subcommands for quantitative wet-lab assays, biostatistics, NGS library prep, cell culture, isothermal amplification, and proteomics (all supporting `--json` and `--compact`):
+
+```bash
+# 4PL Dose-Response & ELISA Interpolation
+biolabcalc dose-response --concs 0.1 1 10 100 1000 --responses 5 20 55 88 97
+biolabcalc elisa --std-concs 1 10 100 1000 --std-od 0.12 0.45 1.35 2.40 --sample-od 0.85
+
+# Enzyme Kinetics & HTS Plate QC
+biolabcalc kinetics --substrates 1 2 5 10 25 50 --velocities 12 21 38 52 67 74
+biolabcalc stats-qc --pos 100 98 102 99 --neg 5 6 4 5
+
+# MIQE qPCR, NGS Multiplex Pooling, Cell Culture, LAMP & Proteomics
+biolabcalc qpcr --treated-target 20.1 20.2 --treated-ref 18.0 18.1 --ctrl-target 23.1 23.2 --ctrl-ref 18.0 18.1
+biolabcalc ngs-molarity --conc-ng-ul 15.0 --fragment-bp 350
+biolabcalc cell-seed --vessel 6-well --wells 6 --density 300000 --stock-conc 1500000
+biolabcalc lamp --reactions 10 --tris-mm 0.5
+biolabcalc proteomics-digest --seq "MVKVYAPASSANMSVGFDVLGAAVTPVDGALLGDVVTVEAAETFSLNNLGR" --enzyme trypsin
+```
 
 ---
 

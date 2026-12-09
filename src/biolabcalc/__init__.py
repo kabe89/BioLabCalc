@@ -8,7 +8,7 @@ try:
 except Exception:
     mimetypes.inited = True
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 from .seq_utils import (
     clean_sequence,
@@ -784,7 +784,7 @@ __all__ = [
     "BenchWell",
     "BenchPlateMap",
     "GLPSignOffBlock",
-    # v2.0.0 Phase 6: Dose-Response & ELISA
+    # v1.6.0 Quantitative Assays: Dose-Response & ELISA
     "DoseResponseFitResult",
     "ELISAInterpolationResult",
     "ViabilityAnalysisResult",
@@ -792,7 +792,7 @@ __all__ = [
     "fit_5pl",
     "interpolate_elisa",
     "analyze_viability_curve",
-    # v2.0.0 Phase 6: Biostatistics & Assay QC
+    # v1.6.0 Quantitative Assays: Biostatistics & Assay QC
     "WelchTTestResult",
     "MannWhitneyResult",
     "AnovaPairwiseComparison",
@@ -805,7 +805,7 @@ __all__ = [
     "one_way_anova",
     "grubbs_outlier_test",
     "calculate_assay_qc",
-    # v2.0.0 Phase 6: Enzyme Kinetics
+    # v1.6.0 Quantitative Assays: Enzyme Kinetics
     "MichaelisMentenResult",
     "SubstrateInhibitionResult",
     "InhibitionModelScore",
@@ -817,7 +817,7 @@ __all__ = [
     "fit_enzyme_inhibition",
     "cheng_prusoff_ki",
     "compute_initial_velocity",
-    # v2.0.0 Phase 6: MIQE qPCR
+    # v1.6.0 Quantitative Assays: MIQE qPCR
     "DDCtResult",
     "PfafflResult",
     "MeltPeak",
@@ -827,7 +827,7 @@ __all__ = [
     "analyze_pfaffl",
     "analyze_melt_curve",
     "evaluate_miqe_qc",
-    # v2.0.0 Phase 6: Western Blot Densitometry
+    # v1.6.0 Quantitative Assays: Western Blot Densitometry
     "BandQuantification",
     "LaneDensitometryResult",
     "WesternBlotResult",
@@ -835,7 +835,7 @@ __all__ = [
     "quantify_lane_bands",
     "normalize_western_blot",
     "quantify_biorad_image_lanes",
-    # v2.0.0 Phase 6: NGS Prep
+    # v1.6.0 Multi-Omics: NGS Prep
     "LibraryMolarityResult",
     "AdapterLigationResult",
     "SPRICleanupResult",
@@ -846,7 +846,7 @@ __all__ = [
     "plan_adapter_ligation",
     "plan_spri_cleanup",
     "plan_multiplex_pool",
-    # v2.0.0 Phase 6: Mammalian & Yeast Cell Culture
+    # v1.6.0 Cell Culture: Mammalian & Yeast Cell Culture
     "VesselFormatSpec",
     "CellLineSpec",
     "VESSEL_FORMATS",
@@ -861,7 +861,7 @@ __all__ = [
     "project_cell_confluency",
     "plan_transfection",
     "plan_crispr_rnp",
-    # v2.0.0 Phase 6: Isothermal Amplification
+    # v1.6.0 Isothermal Amplification
     "LAMPPrimerMix",
     "LAMPReactionResult",
     "RCAReactionResult",
@@ -869,14 +869,14 @@ __all__ = [
     "plan_lamp_reaction",
     "plan_rca_reaction",
     "validate_rpa_primers",
-    # v2.0.0 Phase 6: Proteomics Digestion
+    # v1.6.0 Proteomics Digestion
     "PROTEASE_RULES",
     "PeptideFragment",
     "ProteomicsDigestResult",
     "InSolutionDigestResult",
     "digest_protein_sequence",
     "plan_in_solution_digest",
-    # v2.0.0 Phase 7: Ligand Binding, Morrison Tight-Binding & SPR
+    # v1.6.0 Biophysics: Ligand Binding, Morrison Tight-Binding & SPR
     "BindingThermodynamicsResult",
     "EquilibriumBindingResult",
     "MorrisonBindingResult",
@@ -885,7 +885,7 @@ __all__ = [
     "fit_one_site_binding",
     "fit_morrison_tight_binding",
     "fit_spr_langmuir",
-    # v2.0.0 Phase 7: Thermal Shift Assay (DSF)
+    # v1.6.0 Biophysics: Thermal Shift Assay (DSF)
     "SUPPORTED_SG_WINDOWS",
     "ThermalShiftResult",
     "ThermalShiftComparisonResult",

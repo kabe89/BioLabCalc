@@ -1663,3 +1663,23 @@ State container in `biolabcalc.tea_runtime`.
 | `engineered_result`| `Optional[EngineeredPlasmidResult]`| Active cloned vector result |
 | `history` | `Tuple[Any, ...]` | Time-travel state history stack for undo operations |
 | `future` | `Tuple[Any, ...]` | Time-travel state future stack for redo operations |
+
+---
+
+## 34. Quantitative Assays, Multi-Omics & Biophysics (v1.6.0)
+
+All 11 quantitative assay, multi-omics, and biophysics modules operate purely on the Python 3.8–3.15 standard library (`dependencies = []`) and return immutable `@dataclass(frozen=True)` result objects with Jupyter `_repr_html_()` cards:
+
+| Module | Key Entry Points | Core Capability |
+| :--- | :--- | :--- |
+| `biolabcalc.dose_response` | `fit_4pl`, `fit_5pl`, `interpolate_elisa`, `analyze_viability_curve` | Levenberg-Marquardt & Nelder-Mead 4PL/5PL regression, ELISA LLOQ/ULOQ flags, MTT/CCK-8 viability |
+| `biolabcalc.stats_qc` | `welch_t_test`, `mann_whitney_u`, `one_way_anova`, `benjamini_hochberg`, `grubbs_outlier_test`, `calculate_assay_qc` | Parametric & non-parametric hypothesis tests, FDR correction, Grubbs outliers, $Z'$-factor & SSMD |
+| `biolabcalc.enzyme_kinetics` | `fit_michaelis_menten`, `fit_substrate_inhibition`, `fit_enzyme_inhibition`, `cheng_prusoff_ki` | MM & Haldane kinetics, 4-mechanism AICc inhibition ranking, Cheng-Prusoff $K_i$ with tight-binding audit |
+| `biolabcalc.qpcr` | `analyze_ddct`, `analyze_pfaffl`, `analyze_melt_curve`, `evaluate_miqe_qc` | Livak $\Delta\Delta C_t$, Pfaffl ratios, $-dF/dT$ melt-curve $T_m$, and MIQE QC checks |
+| `biolabcalc.densitometry` | `quantify_lane_bands`, `normalize_western_blot`, `quantify_biorad_image_lanes` | Rolling-min/linear baseline subtraction, IOD, housekeeping normalization, Bio-Rad lane integration |
+| `biolabcalc.ngs_prep` | `calculate_library_molarity`, `plan_adapter_ligation`, `plan_spri_cleanup`, `plan_multiplex_pool` | Library nM, Y-adapter stoichiometry, single/double SPRI sizing, Hamming & Illumina 2-channel QC |
+| `biolabcalc.cell_culture` | `calculate_hemocytometer_count`, `plan_cell_seeding`, `project_cell_confluency`, `plan_transfection`, `plan_crispr_rnp` | Viability counting, 8+ vessel seeding formats, confluency projection, PEI/Lipofectamine, Cas9 RNP |
+| `biolabcalc.isothermal` | `plan_lamp_reaction`, `plan_rca_reaction`, `validate_rpa_primers` | 10X LAMP primer mixes with phenol-red Tris check, Phi29 RCA, RPA primer validation |
+| `biolabcalc.proteomics` | `digest_protein_sequence`, `plan_in_solution_digest` | 7 proteases, proline block, 0–3 missed cleavages, PTM shifts, $m/z$ ($z=+1..+4$), GRAVY, C18 StageTip |
+| `biolabcalc.binding_kinetics` | `fit_one_site_binding`, `fit_morrison_tight_binding`, `fit_spr_langmuir`, `calculate_binding_thermodynamics` | Saturation + NS binding, Morrison (1969) tight-binding solver, 1:1 Langmuir SPR, $\Delta G^\circ$ |
+| `biolabcalc.thermal_shift` | `savitzky_golay_smooth_and_derivative`, `analyze_thermal_shift`, `compare_thermal_shifts` | Savitzky-Golay derivative $T_m$, Boltzmann two-state DSF fit, $\Delta T_m$ Welch significance |

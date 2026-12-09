@@ -1,7 +1,7 @@
 # BioLabCalc Version Documentation & Architecture Evolution
 
-**Document Version:** 1.5.0  
-**Latest Software Release:** `v1.5.0`  
+**Document Version:** 1.6.0  
+**Latest Software Release:** `v1.6.0`  
 **License:** MIT License  
 **Maintainers:** BioLabCalc Contributors (`kabe89/BioLabCalc`)  
 
@@ -45,7 +45,8 @@
 | **`v0.3.5`** | Nov 2026 | Multi-User Network Storage & LIMS | `network_storage.py`, `inventory_service.py`, `setup_wizard.py` | 415 tests |
 | **`v0.4.0`** | Nov 2026 | Plasmid Engineering & TEA Engine | `tea_runtime.py`, `sequence_store.py`, `plasmid.py`, `restriction_engine.py`, `plasmid_engineering.py`, `interactive_plasmid.py`, `protocols.py` | 473 tests |
 | **`v1.0.0–v1.1.2`** | Nov 2026 | Automation, Interop & Portability | `automation.py`, `allostery.py`, `aptamers.py`, `gel_annotator.py`, `printable_protocol.py`, `profile.py`, `sqlite_store.py` | 543 tests |
-| **`v1.5.0`** | Nov 2026 | Minimalist UI, Science Expansions & ELN LIMS | `theme.py`, `plugins.py`, `protein_recommender.py`, `in_vivo.py`, multi-Pol IVT, PCR kinetics, enzyme SDS-PAGE, `progress_report_service.py`, `purchase_service.py` | **628 tests** |
+| **`v1.5.0`** | Nov 2026 | Minimalist UI, Science Expansions & ELN LIMS | `theme.py`, `plugins.py`, `protein_recommender.py`, `in_vivo.py`, multi-Pol IVT, PCR kinetics, enzyme SDS-PAGE, `progress_report_service.py`, `purchase_service.py` | 628 tests |
+| **`v1.6.0`** | Dec 2026 | ELN Hardening, Live Web Wiring, Quantitative Assays & Biophysics | `dose_response.py`, `stats_qc.py`, `enzyme_kinetics.py`, `qpcr.py`, `densitometry.py`, `ngs_prep.py`, `cell_culture.py`, `isothermal.py`, `proteomics.py`, `binding_kinetics.py`, `thermal_shift.py`, `api_client.js`, `update_traffic_stats.py` | **878 tests** |
 
 ---
 
@@ -243,15 +244,17 @@ from biolabcalc.protocols import list_protocols, get_protocol, format_protocol_m
 
 ---
 
-## 9. Future Strategic Roadmap
+## 9. v1.6.0 Capabilities & Future Strategic Roadmap
 
-The consolidated post-v1.5.0 roadmap spans four prioritized tracks (see [README.md](../README.md#-planned-features--strategic-roadmap) for full details):
+### 9.1 Delivered in `v1.6.0`
+- **ELN Security, Persistence & Web Wiring:** Fixed `/api/timepoints/timers` route shadowing, enforced RBAC on mutating routes and approval signing, unified all 15 ELN services and `NanoDropRegistry` onto `SQLiteStore`, removed synthetic OCR fallback fabrication, added Zip-Slip/50 MB zip-bomb guards, added `api_client.js` with live REST hydration and XSS escaping, and enforced uvicorn socket readiness.
+- **Quantitative Assays & Multi-Omics (`dependencies = []`):** Added pure-Python `dose_response.py` (4PL/5PL, ELISA interpolation, viability), `stats_qc.py` (Welch t-test, Mann-Whitney U, ANOVA + BH FDR, Grubbs, $Z'$-factor/SSMD), `enzyme_kinetics.py` (Michaelis-Menten, substrate inhibition, AICc global inhibition, Cheng-Prusoff $K_i$), `qpcr.py` (MIQE $\Delta\Delta C_t$, Pfaffl, melt curves), `densitometry.py`, `ngs_prep.py`, `cell_culture.py`, `isothermal.py`, `proteomics.py`, `binding_kinetics.py` (Langmuir, Morrison tight-binding, SPR kinetics), and `thermal_shift.py` (DSF Savitzky-Golay & Boltzmann $T_m$).
+- **Workflows, CLI, Excel & Traffic Telemetry:** Expanded to 63 CLI subcommands, 11-tab printable Excel workbooks, `@register_experiment` / `@register_analyzer` plugin hooks, and automated daily clone/view tracking (`traffic-tracker.yml`).
 
-1. **Immediate Hardening (`v1.5.x` Patch):** Fix ELN `/api/timepoints/timers` route shadowing, tighten RBAC decorators on `approvals.py` and `timepoints.py`, add 64-hex SHA-256 validation in `BlobStore`, enforce configured `cors_origins` in `api/app.py`, replace synthetic OCR fallback text with an explicit unavailable flag, and add Ruff/`pre-commit` + Playwright `[qa]` smoke tests.
-2. **Next-Generation Scientific Modules (`v1.6.0+`):**
-   - **NGS Library Prep:** Automated fragmentation sizing, adapter-to-insert molar ratios, and SPRI magnetic bead double-sided selection.
-   - **CRISPR-Cas9 sgRNA Guide Design:** On-target and off-target scoring with Doench (2016) heuristics.
-   - **Immunoassays & Cell Viability:** ELISA 4-Parameter Logistic (4PL) sigmoidal curve fitting ($EC_{50}$) and normalized $IC_{50}$ estimation (MTT, CCK-8, AlamarBlue).
-   - **Isothermal Amplification & Proteomics:** LAMP/RT-LAMP/RCA calculators, quantitative Western blot densitometry, and Trypsin/Lys-C digestion scheduling with missed-cleavage tracking.
+### 9.2 Remaining Strategic Roadmap (`v1.7.0+`)
+The remaining post-v1.6.0 roadmap focuses on four tracks (see [README.md](../README.md#-planned-features--strategic-roadmap) for full details):
+
+1. **Developer & Browser QA:** Ruff/`pre-commit` hooks and optional Playwright `[qa]` headless smoke tests.
+2. **Next-Generation Biophysics, CRISPR & Chromatography:** CRISPR-Cas9 sgRNA & SDM primer design, patch-clamp electrophysiology analysis, 96/384-well microplate reader parser, Flow Cytometry FCS 3.0/3.1 parser, SEC/USP chromatography, interactive assay workbench, and SHA-256 reproducible experiment bundles.
 3. **Enterprise Authentication & ACLs:** Credential-based `/login`, full RBAC permission matrices, project-level ACLs, and lightweight LDAP/Active Directory SSO.
 4. **Real-Time Collaboration & Hardware Integration:** WebRTC mobile 2D DataMatrix barcode scanning and WebSocket co-authoring presence/section locks.
