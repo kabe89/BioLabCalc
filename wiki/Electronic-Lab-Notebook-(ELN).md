@@ -353,9 +353,17 @@ Each laboratory workspace or campaign can designate its approval model:
 * **PI Hierarchy (`PI_APPROVAL`)**: Formal GxP mode requiring a Principal Investigator role.
 
 ### 2. Cryptographic Digital Seals
-Upon approval, BioLabCalc generates a tamper-evident SHA-256 seal:
+Upon approval, BioLabCalc generates a tamper-evident SHA-256 or keyed HMAC-SHA256 seal (`BIOLABCALC_SEAL_SECRET`):
 $$\text{Seal} = \text{SHA256}(\text{EntryID} + \text{AuthorID} + \text{DataDigest} + \text{ReviewerID} + \text{Timestamp})$$
 If any measurement, yield value, or protocol deviation is retroactively altered, the seal verification immediately fails and flags the entry as compromised.
+
+---
+
+## 🔄 Recent Platform Hardening & Inventory Updates
+* **Cross-Worker SQLite Change Synchronization**: All SQLite-backed ELN services (`inventory_service`, `campaign_service`, `sequence_service`, `sop_service`, `custom_experiment_service`) check `PRAGMA data_version` inside `_sync_store()` before reads/mutations so multi-process or external CLI updates take effect immediately.
+* **Security & RBAC Hardening**: Fails closed on expired or unparseable session tokens (naive ISO timestamps normalized as UTC), validates base64 file/Excel uploads strictly, escapes preview SVG/HTML chart text with `html.escape(..., quote=True)`, and scans SQLite `.db`/`.sqlite` artifacts in CI (`scripts/security_audit.py`).
+* **Anonymized Role Defaults & Readiness Verification**: Seeded development accounts (`pi_admin`, `active_researcher`, `rotation_student`, `alumni_readonly`), UI templates, and campaign seed fixtures use role-based anonymized identities. `launch_eln_server` verifies live Uvicorn TCP socket readiness before returning the bound URL.
+* **Bidirectional Excel Sync & Smart Linked Search**: `POST /api/inventory/import/excel`, `api_client.importExcel()`, and the Freezer Grid **Sync Excel (.xlsx) -> DB** button ingest edited `.xlsx` sheets directly into SQLite. Unified `/api/search`, `/api/inventory/search`, and `/api/inventory/tubes` resolve physical tubes linked to sequences or proteins (including shorthand like `T7 RNA polymerase` $\leftrightarrow$ `T7RNAP` and 6-frame ORF translations).
 
 ---
 

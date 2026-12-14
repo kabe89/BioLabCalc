@@ -6,6 +6,7 @@ import dataclasses
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import biolabcalc  # noqa: F401 - ensures Windows mimetypes registry guard runs first
 from biolabcalc.lab_report import LabReport, TubeLogRecord
@@ -645,6 +646,227 @@ class TestTubeExcelAndReport(unittest.TestCase):
                 self.assertIn("Buffer / Composition", headers)
             finally:
                 wb.close()
+
+    def test_box_sheet_auto_discovers_default_registry_db_and_trims_mw_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            reg_db = os.path.join(tmpdir, ".biolabcalc_data", "lab_registry.sqlite3")
+            os.makedirs(os.path.dirname(reg_db), exist_ok=True)
+            reg = LabResourceRegistry(reg_db)
+            saved_seq = reg.upsert_sequence(
+                SequenceEntry(
+                    name="Synth_Target_01",
+                    biomolecule_type="Aptamer (RNA)",
+                    length_nt=24,
+                    mw_da=8000.0,
+                )
+            )
+            self.assertIsNotNone(saved_seq.mw_da)
+
+            out_xlsx = os.path.join(tmpdir, "auto_db_box.xlsx")
+            reag_xlsx = os.path.join(tmpdir, "auto_db_reagents.xlsx")
+            with mock.patch.dict(os.environ, {"BIOLABCALC_REGISTRY_DB": reg_db}):
+                generate_box_logging_sheet(
+                    output_path=out_xlsx,
+                    existing_tubes=[
+                        TubeRecord(
+                            tube_id="T1",
+                            sample_name="Synth_Target_01 ",
+                            sample_type="Aptamer (RNA)",
+                            slot="A1",
+                        )
+                    ],
+                    registry_db_path=None,
+                )
+                generate_general_reagents_sheet(
+                    output_path=reag_xlsx,
+                    registry_db_path=None,
+                )
+                parsed = batch_import_tubes_from_excel(out_xlsx, registry_db_path=None)
+
+            wb = openpyxl.load_workbook(out_xlsx, data_only=False)
+            try:
+                cat_ws = wb["Sequence_Resource_Catalog"]
+                cat_names = [
+                    (cat_ws.cell(row=r, column=1).value, cat_ws.cell(row=r, column=9).value)
+                    for r in range(5, cat_ws.max_row + 1)
+                ]
+                matching_rows = [mw for name, mw in cat_names if name == "Synth_Target_01"]
+                self.assertEqual(len(matching_rows), 1)
+                self.assertAlmostEqual(float(matching_rows[0]), float(saved_seq.mw_da), places=2)
+
+                log_ws = wb["Box_Log_Sheet"]
+                headers = [log_ws.cell(row=4, column=c).value for c in range(1, log_ws.max_column + 1)]
+                seq_col = headers.index("Optional Inline Sequence (DNA/RNA/AA)") + 1
+                mw_src_col = headers.index("MW Source") + 1
+                eff_mw_col = headers.index("Effective MW (Da)") + 1
+                seq_formula = str(log_ws.cell(row=5, column=seq_col).value)
+                mw_src_formula = str(log_ws.cell(row=5, column=mw_src_col).value)
+                eff_mw_formula = str(log_ws.cell(row=5, column=eff_mw_col).value)
+                self.assertIn("$G$5:$G$", seq_formula)
+                self.assertIn("MATCH(TRIM(", seq_formula)
+                self.assertIn("ISTEXT(IFERROR(", seq_formula)
+                self.assertIn("MATCH(TRIM(", mw_src_formula)
+                self.assertIn("N(IFERROR(", mw_src_formula)
+                self.assertIn(")>0", mw_src_formula)
+                self.assertIn("MATCH(TRIM(", eff_mw_formula)
+                self.assertIn("N(IFERROR(", eff_mw_formula)
+                self.assertIn(")>0", eff_mw_formula)
+            finally:
+                wb.close()
+
+            wb_reag = openpyxl.load_workbook(reag_xlsx, data_only=False)
+            try:
+                reag_cat_ws = wb_reag["Sequence_Resource_Catalog"]
+                reag_cat_names = [
+                    reag_cat_ws.cell(row=r, column=1).value
+                    for r in range(5, reag_cat_ws.max_row + 1)
+                ]
+                self.assertIn("Synth_Target_01", reag_cat_names)
+                reag_ws = wb_reag["General_Reagents_Log"]
+                reag_headers = [reag_ws.cell(row=4, column=c).value for c in range(1, reag_ws.max_column + 1)]
+                reag_eff_col = reag_headers.index("Effective MW (Da)") + 1
+                reag_eff_formula = str(reag_ws.cell(row=5, column=reag_eff_col).value)
+                self.assertIn("MATCH(TRIM(", reag_eff_formula)
+                self.assertIn("N(IFERROR(", reag_eff_formula)
+                self.assertIn(")>0", reag_eff_formula)
+            finally:
+                wb_reag.close()
+
+            self.assertEqual(len(parsed), 1)
+            self.assertEqual(parsed[0].sample_name, "Synth_Target_01")
+            self.assertAlmostEqual(float(parsed[0].effective_mw_da), float(saved_seq.mw_da), places=2)
+
+    def test_thermofisher_legacy_mw_and_a260_concentration_excel_formulas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_xlsx = os.path.join(tmpdir, "thermo_legacy_box.xlsx")
+            tubes = [
+                TubeRecord(
+                    tube_id="T_RNA",
+                    sample_name="Synth_RNA_24",
+                    sample_type="Aptamer (RNA)",
+                    slot="A1",
+                    length_bp=24,
+                    volume_ul=500.0,
+                    concentration_value=8.0,
+                    concentration_unit="uM",
+                ),
+                TubeRecord(
+                    tube_id="T_A260",
+                    sample_name="Synth_DNA_100",
+                    sample_type="dsDNA",
+                    slot="A2",
+                    length_bp=100,
+                    volume_ul=100.0,
+                    concentration_value=2.0,
+                    concentration_unit="A260",
+                ),
+            ]
+            # Validate Python-side ThermoFisher length MW & A260 conversion helpers
+            self.assertAlmostEqual(tubes[0].calculate_effective_mw_da("thermofisher_legacy"), (24 * 320.5) + 159.0, places=2)
+            self.assertAlmostEqual(tubes[1].calculate_effective_mw_da("thermofisher_legacy"), (100 * 607.4) + 157.9, places=2)
+            self.assertAlmostEqual(tubes[1].estimated_conc_ng_ul, 100.0, places=2)
+
+            generate_box_logging_sheet(
+                output_path=out_xlsx,
+                existing_tubes=tubes,
+                calc_method="thermofisher_legacy",
+            )
+            wb = openpyxl.load_workbook(out_xlsx, data_only=False)
+            try:
+                log_ws = wb["Box_Log_Sheet"]
+                headers = [log_ws.cell(row=4, column=c).value for c in range(1, log_ws.max_column + 1)]
+                self.assertIn("Est. Conc (ng/uL)", headers)
+                eff_mw_col = headers.index("Effective MW (Da)") + 1
+                est_conc_col = headers.index("Est. Conc (ng/uL)") + 1
+                eff_mw_formula = str(log_ws.cell(row=5, column=eff_mw_col).value)
+                est_conc_formula = str(log_ws.cell(row=5, column=est_conc_col).value)
+                self.assertIn("320.5)+159", eff_mw_formula)
+                self.assertIn("607.4)+157.9", eff_mw_formula)
+                self.assertIn("\"A260\"", est_conc_formula)
+                meta_ws = wb["_BioLabCalc_Meta"]
+                meta_map = {
+                    meta_ws.cell(row=r, column=1).value: meta_ws.cell(row=r, column=2).value
+                    for r in range(2, meta_ws.max_row + 1)
+                }
+                self.assertEqual(meta_map.get("calc_method"), "thermofisher_legacy")
+            finally:
+                wb.close()
+
+    def test_tube_nmol_and_excel_autofill_status_cycle_fractions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            t_nmol = TubeRecord(
+                tube_id="T_NMOL",
+                sample_name="Synth_Control_R5 Elution",
+                sample_type="Aptamer (RNA)",
+                mw_da=8000.0,
+                volume_ul=500.0,
+                concentration_value=8.0,
+                concentration_unit="uM",
+            )
+            self.assertAlmostEqual(float(t_nmol.total_amount_pmol), 4000.0, places=3)
+            self.assertAlmostEqual(float(t_nmol.total_amount_nmol), 4.0, places=4)
+            self.assertAlmostEqual(float(t_nmol.calculate_total_amount_nmol("thermofisher_legacy")), 4.0, places=4)
+
+            box_xlsx = os.path.join(tmpdir, "autofill_box.xlsx")
+            generate_box_logging_sheet(output_path=box_xlsx, existing_tubes=[t_nmol])
+            wb = openpyxl.load_workbook(box_xlsx, data_only=False)
+            try:
+                ws = wb["Box_Log_Sheet"]
+                headers = [ws.cell(row=4, column=c).value for c in range(1, ws.max_column + 1)]
+                self.assertIn("Est. Moles (nmol)", headers)
+                status_col = headers.index("Status") + 1
+                type_col = headers.index("Sample Type") + 1
+                cyc_col = headers.index("Cycle / Round #") + 1
+                nmol_col = headers.index("Est. Moles (nmol)") + 1
+                comp_col = headers.index("Buffer / Composition") + 1
+                name_col = headers.index("Sample / Reagent Name") + 1
+                vol_col = headers.index("Volume") + 1
+
+                # Row 5 (active tube without explicit status/cycle/composition) & Row 6 (empty slot) get dynamic formulas
+                row5_status = str(ws.cell(row=5, column=status_col).value)
+                row6_status = str(ws.cell(row=6, column=status_col).value)
+                row5_cyc = str(ws.cell(row=5, column=cyc_col).value)
+                row6_type = str(ws.cell(row=6, column=type_col).value)
+                row5_nmol = str(ws.cell(row=5, column=nmol_col).value)
+                row5_comp = str(ws.cell(row=5, column=comp_col).value)
+                self.assertTrue(row5_status.startswith("=IF("))
+                self.assertIn("Low Vol", row5_status)
+                self.assertIn("Expired", row6_status)
+                self.assertIn("Elution", row5_cyc)
+                self.assertIn("Flow-Through", row5_cyc)
+                self.assertTrue(row6_type.startswith("=IF("))
+                self.assertIn("/1000", row5_nmol)
+                self.assertIn("ISTEXT(IFERROR(", row5_comp)
+
+                # Simulate user typing purification fraction sample names in empty slots
+                ws.cell(row=6, column=name_col, value="R5 Elution")
+                ws.cell(row=6, column=vol_col, value=120)
+                ws.cell(row=7, column=name_col, value="Round 7 Flow Through")
+                ws.cell(row=7, column=vol_col, value=300)
+                wb.save(box_xlsx)
+            finally:
+                wb.close()
+
+            imported = batch_import_tubes_from_excel(box_xlsx)
+            by_name = {t.sample_name: t for t in imported}
+            self.assertIn("R5 Elution", by_name)
+            self.assertEqual(by_name["R5 Elution"].cycle_number, "R5 Elution")
+            self.assertEqual(by_name["R5 Elution"].custom_fields_dict().get("fraction_point"), "Elution")
+            self.assertIn("Round 7 Flow Through", by_name)
+            self.assertEqual(by_name["Round 7 Flow Through"].cycle_number, "R7 Flow-Through")
+            self.assertEqual(by_name["Round 7 Flow Through"].custom_fields_dict().get("fraction_point"), "Flow-Through")
+
+            master_xlsx = os.path.join(tmpdir, "master_nmol.xlsx")
+            export_tube_inventory_to_excel([t_nmol], master_xlsx)
+            wb_m = openpyxl.load_workbook(master_xlsx, data_only=False)
+            try:
+                m_ws = wb_m["Master_Tube_Log"]
+                m_headers = [m_ws.cell(row=3, column=c).value for c in range(1, m_ws.max_column + 1)]
+                self.assertIn("Est. Moles (pmol)", m_headers)
+                self.assertIn("Est. Moles (nmol)", m_headers)
+                self.assertAlmostEqual(float(m_ws.cell(row=4, column=m_headers.index("Est. Moles (nmol)") + 1).value), 4.0, places=4)
+            finally:
+                wb_m.close()
 
 
 if __name__ == "__main__":

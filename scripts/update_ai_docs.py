@@ -89,6 +89,10 @@ SUBCOMMAND_METADATA = {
     "lamp": ("biolabcalc.isothermal", "handle_lamp", "plan_lamp_reaction"),
     "rpa-check": ("biolabcalc.isothermal", "handle_rpa_check", "validate_rpa_primers"),
     "proteomics-digest": ("biolabcalc.proteomics", "handle_proteomics_digest", "digest_protein_sequence"),
+    "tube": ("biolabcalc.tube_inventory / excel_extension", "handle_tube", "TubeInventory, TubeRecord, generate_box_logging_sheet, quick-log, alerts"),
+    "registry": ("biolabcalc.resource_registry", "handle_registry", "LabResourceRegistry, scale_buffer_recipe, import_from_fasta, import_from_genbank"),
+    "user": ("biolabcalc.lab_users", "handle_user", "LabUser, set_active_user, get_active_user, mark_user_left_lab"),
+    "search": ("biolabcalc.lab_search", "handle_search", "search_lab_inventory"),
 }
 
 MODULE_DESCRIPTIONS = {
@@ -100,6 +104,7 @@ MODULE_DESCRIPTIONS = {
     "buffers": "Physiological buffer formulations (Tris, PBS, HEPES, TAE, TBE), pH titration math, and custom recipe builder",
     "cell_culture": "Hemocytometer counting, vessel seeding (96-well to T-175), doubling-time confluency, PEI/Lipofectamine transfection, and CRISPR RNP planning",
     "cli": "Command-line interface entry point, argument parsing, interactive wizard, and subcommand dispatch",
+    "cli_inventory": "Modular CLI subcommands for freezer tube inventory, offline registry, user identity, interop, and smart search",
     "cloning": "Molecular cloning calculations: restriction digestion, ligation, Gibson assembly, and Golden Gate",
     "densitometry": "1D gel band IOD quantification, rolling-min/linear baseline subtraction, Western normalization, and Bio-Rad lane analysis",
     "diagnostics": "Runtime environment diagnostics, system dependency verification, and telemetry audit",
@@ -107,15 +112,18 @@ MODULE_DESCRIPTIONS = {
     "easy": "High-level pythonic convenience wrapper exposing simplified, zero-friction calculation aliases",
     "ecoli_growth": "Bacterial growth kinetics (Monod model, doubling time, OD600) and plasmid copy-number estimation",
     "enzyme_kinetics": "Michaelis-Menten, Haldane substrate inhibition, global 4-model reversible inhibition ranking, Cheng-Prusoff Ki, and initial velocity",
-    "excel_extension": "Excel workbook integration, batch worksheet computation, and 11-tab styled lab notebook generation",
+    "excel_extension": "Excel workbook integration, color-coded box/reagent sheets, Okabe-Ito accessibility, START_HERE onboarding, and 12-tab lab notebook generation",
     "fluorescence": "Fluorophore labeling degree calculation (DOL), extinction correction, and fluorescence recovery",
     "gel_annotator": "Agarose and SDS-PAGE gel image annotation, band detection, and publication figure generation",
     "gels": "Gel electrophoresis migration simulation, molecular weight estimation, and RF curve fitting",
     "in_vivo": "Preclinical mouse model documentation, dose calculations, route volume limits, welfare monitoring, and ARRIVE 2.0 reports",
+    "inventory_interop": "Zero-dependency FASTA, GenBank (.gb), Benchling/Quartzy CSV, generic TSV adapters, and Markdown/text Bench Cards",
     "interactive_gel": "Browser-based standalone interactive gel visualization, band quantification, and annotation app",
     "interactive_plasmid": "Interactive vector plasmid map generator with circular/linear SVG rendering and annotation editor",
     "isothermal": "Isothermal nucleic acid amplification planners for LAMP (10X primer mix + colorimetric Tris check), Phi29 RCA, and RPA primer QC",
-    "lab_report": "Standardized laboratory experiment report builder with statistical analysis, HTML, and Excel export",
+    "lab_report": "Standardized laboratory experiment report builder with owner provenance, tube inventory tab, HTML, and Excel export",
+    "lab_search": "Unified relevance-ranked smart search across tubes, reagents, sequences, proteins, communal stocks, and alumni owners",
+    "lab_users": "Offline SQLite lab_users registry, set-once user_config.json identity, communal flags, and alumni offboarding",
     "molecular_weight": "High-precision molecular weight computation for single/double-stranded DNA, RNA, and proteins",
     "ngs_prep": "NGS library molarity calculation, adapter ligation stoichiometry, single/double SPRI cleanup, and multiplex Hamming/2-channel QC",
     "pcr": "Polymerase chain reaction master mix formulation, cycling protocol design, and kinetics modeling",
@@ -131,6 +139,7 @@ MODULE_DESCRIPTIONS = {
     "proteomics": "7-protease in-silico cleavage (proline-block, 0-3 missed cleavages, PTM shifts, m/z, GRAVY) and C18 StageTip prep",
     "protocols": "Structured laboratory experimental protocol definitions, timer tracking, and HTML print rendering",
     "qpcr": "MIQE-compliant qPCR analysis: Livak ddCt, Pfaffl efficiency-corrected ratios, melt-curve Tm/dimer detection, and QC checks",
+    "resource_registry": "Offline WAL SQLite lab registry with acronyms, scalable buffer recipes, legacy import, and v_catalog_unified / v_users_directory views",
     "restriction_engine": "Restriction endonuclease cleavage prediction, isoschizomers, and fragment size determination",
     "seq_utils": "Core nucleotide sequence utilities: validation, reverse complement, GC content, and 6-frame translation",
     "sequence_store": "Structured sequence catalog, FASTA persistence, metadata indexing, and checksum verification",
@@ -141,6 +150,8 @@ MODULE_DESCRIPTIONS = {
     "theme": "Minimalist CSS design tokens, WCAG AAA color presets, and atomic theme configuration persistence",
     "thermal_shift": "Differential Scanning Fluorimetry (DSF) Savitzky-Golay derivative Tm, Boltzmann sigmoid fitting, van't Hoff enthalpy, and Welch Delta-Tm comparison",
     "transcription": "In-vitro transcription (IVT) yield optimization, NTP stoichiometric tuning, and kinetics",
+    "tube_inventory": "Immutable TEA 9x9/10x10 freezer box & reagent inventory engine with shorthand parsing, aliquots, alerts, and atomic JSON/CSV",
+    "tube_usability": "Benchtop snapshots/rollback undo, JSONL audit trail, C1*V1=C2*V2 dilution bridge, starter manifests, and cryo-label CSV/SVG sheets",
     "units": "Biochemical unit conversions (molar, mass, volume, enzymatic units) with dimensional analysis",
     "western_blot": "Western blot antibody dilution calculation, transfer buffer formulation, and troubleshooting",
     "workflows": "Multi-step orchestrated laboratory workflows: SCN cloning pipelines and microplate liquid handling",
@@ -149,10 +160,12 @@ MODULE_DESCRIPTIONS = {
 
 def introspect_cli_subparsers() -> list[str]:
     cli_file = REPO_ROOT / "src" / "biolabcalc" / "cli.py"
-    if not cli_file.exists():
-        return []
-    content = cli_file.read_text(encoding="utf-8")
-    parsers = set(re.findall(r'subparsers\.add_parser\(\s*["\']([a-zA-Z0-9_\-]+)["\']', content))
+    inv_cli_file = REPO_ROOT / "src" / "biolabcalc" / "cli_inventory.py"
+    parsers: set[str] = set()
+    for target in (cli_file, inv_cli_file):
+        if target.exists():
+            content = target.read_text(encoding="utf-8")
+            parsers.update(re.findall(r'subparsers\.add_parser\(\s*["\']([a-zA-Z0-9_\-]+)["\']', content))
     # Include known aliases
     if "wizard" in parsers:
         parsers.add("interactive")

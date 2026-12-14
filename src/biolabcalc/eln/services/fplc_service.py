@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -20,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .audit_service import get_audit_service
 from .sequence_service import get_sequence_service
 from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
+from ...tube_inventory import _atomic_write_text
 
 
 @dataclass
@@ -172,23 +172,8 @@ class FPLCService:
     def save_state(self, filepath: Optional[str] = None) -> str:
         """Persist fraction pools atomically to disk."""
         target_path = filepath or self._storage_path or os.path.expanduser("~/.biolabcalc/fplc_pools.json")
-        dir_name = os.path.dirname(os.path.abspath(target_path))
-        if dir_name and not os.path.exists(dir_name):
-            os.makedirs(dir_name, exist_ok=True)
         data = self.export_state_dict()
-        temp_fd, temp_file = tempfile.mkstemp(dir=dir_name, prefix=".tmp_fplc_", suffix=".json")
-        try:
-            with open(temp_fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-            os.replace(temp_file, target_path)
-        except Exception:
-            if os.path.exists(temp_file):
-                try:
-                    os.remove(temp_file)
-                except OSError:
-                    pass
-            raise
-        return target_path
+        return _atomic_write_text(target_path, json.dumps(data, indent=2), prefix=".tmp_fplc_")
 
     def load_state(self, filepath: Optional[str] = None) -> bool:
         """Load fraction pools from disk."""

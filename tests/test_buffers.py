@@ -185,5 +185,48 @@ class TestBuffers(unittest.TestCase):
         shifted_custom = calculate_tris_temperature_shift(measured_ph=8.00, target_temp_c=4.0, measured_temp_c=20.0)
         self.assertAlmostEqual(shifted_custom, 8.48, places=2)
 
+    def test_editable_buffer_list_txt_export_override_and_recipe_scaling(self):
+        import tempfile
+        from unittest import mock
+        from biolabcalc.buffer_txt import export_buffer_list_txt, parse_buffer_list_txt
+        from biolabcalc.resource_registry import LabResourceRegistry, get_effective_reagent_acronyms
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            txt_path = os.path.join(tmpdir, "buffer_recipes.txt")
+            export_buffer_list_txt(output_path=txt_path)
+            self.assertTrue(os.path.isfile(txt_path))
+
+            reagents_parsed, recipes_parsed = parse_buffer_list_txt(txt_path)
+            self.assertIn("10X TBE", reagents_parsed)
+            self.assertIn("50X_TAE", recipes_parsed)
+
+            # Append a user-defined buffer + recipe directly into the .txt file
+            with open(txt_path, "a", encoding="utf-8") as fh:
+                fh.write(
+                    "\n[1X CUSTOM_ECB]\n"
+                    "name = 1X Custom ECB\n"
+                    "acronym = 1X CECB\n"
+                    "aliases = CECB | Custom Selection Buffer\n"
+                    "category = buffer\n"
+                    "default_conc = 1\n"
+                    "default_unit = X\n"
+                    "ph = 7.4\n"
+                    "component = HEPES | HEPES | 20 mM | MW=238.30 | 4.766 g per 1000 mL | Good buffer\n"
+                    "component = NaCl | NaCl | 150 mM | MW=58.44 | 8.766 g per 1000 mL | Monovalent salt\n"
+                    "step = Dissolve HEPES and NaCl in 800 mL water, adjust pH to 7.4, bring to 1000 mL.\n"
+                )
+
+            scaled = calculate_buffer_recipe("1X_CUSTOM_ECB", target_volume_ml=500.0, txt_path=txt_path)
+            self.assertEqual(scaled.name, "1X Custom ECB")
+            self.assertAlmostEqual(scaled.components[0].amount, 2.383, places=2)
+
+            with mock.patch.dict(os.environ, {"BIOLABCALC_BUFFER_LIST_TXT": txt_path}):
+                eff_reagents = get_effective_reagent_acronyms(txt_path=txt_path)
+                self.assertIn("1X CUSTOM_ECB", eff_reagents)
+                reg = LabResourceRegistry(os.path.join(tmpdir, "reg.sqlite3"))
+                reg.init_db()
+                reg_scaled = reg.scale_buffer_recipe("1X Custom ECB", 250.0)
+                self.assertAlmostEqual(reg_scaled["components"][0]["mass_g"], 1.1915, places=3)
+
 if __name__ == "__main__":
     unittest.main()

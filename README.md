@@ -8,7 +8,7 @@
 [![Conda Environment](https://img.shields.io/badge/conda-environment.yml-green.svg)](environment.yml)
 [![Security: CodeQL](https://img.shields.io/badge/security-CodeQL%20passed-success.svg)](https://github.com/kabe89/BioLabCalc/security)
 [![Wiki: 24 Guides](https://img.shields.io/badge/wiki-24%20guides-blue.svg)](https://github.com/kabe89/BioLabCalc/wiki)
-[![Tests](https://img.shields.io/badge/tests-878%20passed-brightgreen.svg)](#-running-tests)
+[![Tests](https://img.shields.io/badge/tests-1076%20passed-brightgreen.svg)](#-running-tests)
 [![PyPI Downloads](https://img.shields.io/pypi/dm/biolabcalc.svg)](https://pypi.org/project/biolabcalc/)
 [![Total Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
 [![Unique Cloners](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/unique_cloners.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
@@ -93,7 +93,7 @@ Modern life science research laboratories operate under significant friction:
 
 ## 📊 Feature Comparison Matrix
 
-| Capability / Dimension | BioLabCalc (v1.6.0) | Proprietary Cloud ELNs (Benchling, LabArchives) | Generic Spreadsheets (Excel / Sheets) |
+| Capability / Dimension | BioLabCalc (v1.6.5) | Proprietary Cloud ELNs (Benchling, LabArchives) | Generic Spreadsheets (Excel / Sheets) |
 | :--- | :---: | :---: | :---: |
 | **Server Requirements** | **Zero (Runs locally / offline)** | Dedicated cloud infrastructure | Local application |
 | **Offline / Air-Gapped Support**| **100% Native (No internet needed)** | Requires active internet connection | Local only |
@@ -839,10 +839,10 @@ pytest tests/
 ```
 
 ```text
-======================= 878 passed, 6 skipped in 3.35s =======================
+======================= 1076 passed, 6 skipped in 3.35s =======================
 ```
 
-All 878 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
+All 1076 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
 
 ```bash
 # Run Git Security & PII Compliance Audit
@@ -916,7 +916,7 @@ If you use BioLabCalc in your scientific research, molecular biology calculation
   title = {BioLabCalc: A Pure-Python Molecular Biology, Biophysics, and Laboratory Automation Engine},
   year = {2026},
   url = {https://github.com/kabe89/BioLabCalc},
-  version = {1.6.0}
+  version = {1.6.5}
 }
 ```
 

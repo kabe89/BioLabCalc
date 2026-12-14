@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Literal, Sequence, Union
-from .seq_utils import clean_sequence
+from .seq_utils import FrozenDict, clean_sequence
 from .molecular_weight import calculate_protein_mw
 
 @dataclass(frozen=True)
@@ -63,7 +63,7 @@ def format_lane_number(index: int, style: Optional[GelTypographyConfig] = None) 
     return str(idx)
 
 
-@dataclass
+@dataclass(frozen=True)
 class LaneMetadata:
     """Laboratory sample and reaction metadata for an electrophoresis gel lane."""
     lane_index: int
@@ -75,13 +75,15 @@ class LaneMetadata:
     expected_sizes_bp_or_kda: Tuple[float, ...] = ()
     observed_bands: Tuple[str, ...] = ()
     notes: str = ""
-    custom_columns: Dict[str, str] = field(default_factory=dict)
+    custom_columns: Dict[str, str] = field(default_factory=FrozenDict)
 
     def __post_init__(self):
         if isinstance(self.expected_sizes_bp_or_kda, (list, set)):
-            self.expected_sizes_bp_or_kda = tuple(self.expected_sizes_bp_or_kda)
+            object.__setattr__(self, "expected_sizes_bp_or_kda", tuple(self.expected_sizes_bp_or_kda))
         if isinstance(self.observed_bands, (list, set)):
-            self.observed_bands = tuple(self.observed_bands)
+            object.__setattr__(self, "observed_bands", tuple(self.observed_bands))
+        if not isinstance(self.custom_columns, FrozenDict):
+            object.__setattr__(self, "custom_columns", FrozenDict(self.custom_columns or {}))
 
 LADDER_CATALOG: Dict[str, Dict[str, Any]] = {
     "1kb_dna": {

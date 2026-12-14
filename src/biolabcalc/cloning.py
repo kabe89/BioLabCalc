@@ -955,10 +955,8 @@ def evaluate_golden_gate_fidelity(
     collisions: List[Tuple[str, str]] = []
     mismatch_risks: List[Tuple[str, str, float]] = []
 
-    comp_map = {"A": "T", "T": "A", "C": "G", "G": "C"}
-
     def rc(s: str) -> str:
-        return "".join(comp_map.get(b, "N") for b in reversed(s))
+        return reverse_complement(s)
 
     def hamming_dist(s1: str, s2: str) -> int:
         return sum(1 for a, b in zip(s1, s2) if a != b)

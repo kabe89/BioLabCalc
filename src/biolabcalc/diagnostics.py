@@ -454,7 +454,7 @@ class FailureDiagnosticsRecorder:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
-            pass
+            return
 
         # 1. Human-readable failures.log
         human_text = self._format_human_readable(record)

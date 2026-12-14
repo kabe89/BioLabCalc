@@ -7,6 +7,7 @@ import html
 from typing import List, Optional, Tuple
 
 from .dose_response import _validate_positive_scalar
+from .seq_utils import reverse_complement
 
 
 @dataclass(frozen=True)
@@ -242,8 +243,7 @@ def _clean_dna(seq: str, label: str) -> str:
 
 
 def _revcomp(seq: str) -> str:
-    comp = {"A": "T", "T": "A", "C": "G", "G": "C"}
-    return "".join(comp[ch] for ch in reversed(seq))
+    return reverse_complement(seq)
 
 
 def validate_rpa_primers(

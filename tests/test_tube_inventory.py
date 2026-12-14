@@ -408,6 +408,29 @@ class TestTubeInventory(unittest.TestCase):
         with self.assertRaises(ValueError):
             TubeInventory.from_csv("bad\npath.csv")
 
+    def test_half_box_and_tray_slot_layouts(self) -> None:
+        half = FreezerBoxSpec(box_id="half1", box_label="Half Box", freezer_name="-80C", box_type="half-box")
+        self.assertEqual((half.box_type, half.rows, half.cols), ("5x9", 5, 9))
+        half_slots = half.iter_slots()
+        self.assertEqual(len(half_slots), 45)
+        self.assertEqual(half_slots[0], "A1")
+        self.assertEqual(half_slots[-1], "E9")
+
+        tray24 = FreezerBoxSpec.from_slot_count("Tray 24", "4C Fridge", slots=24, box_id="t24")
+        self.assertEqual((tray24.box_type, tray24.rows, tray24.cols), ("4x6", 4, 6))
+        self.assertEqual(tray24.iter_slots()[-1], "D6")
+
+        tray96 = FreezerBoxSpec.from_slot_count("Plate 96", "-20C", slots=96, box_type="96-well", box_id="t96")
+        self.assertEqual((tray96.box_type, tray96.rows, tray96.cols), ("8x12", 8, 12))
+        self.assertEqual(len(tray96.iter_slots()), 96)
+        self.assertEqual(tray96.iter_slots()[-1], "H12")
+
+        from biolabcalc.restriction_engine import FrozenDict
+
+        fd = FrozenDict({"supercoiled": 2000})
+        with self.assertRaises(TypeError):
+            fd["supercoiled"] = 100
+
 
 if __name__ == "__main__":
     unittest.main()

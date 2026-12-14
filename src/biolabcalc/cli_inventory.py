@@ -221,12 +221,21 @@ def _next_available_slots(
 
 
 def _tube_json_dict(tube: TubeRecord) -> Dict[str, Any]:
-    """Serialize TubeRecord with computed buffer/loading-dye metrics included."""
+    """Serialize TubeRecord with computed molar, nanomole, concentration, and buffer metrics."""
     d = tube.to_dict()
-    if tube.working_volume_1x_ml is not None:
-        d["working_volume_1x_ml"] = tube.working_volume_1x_ml
-    if tube.loading_buffer_add_per_10ul_sample_ul is not None:
-        d["loading_buffer_add_per_10ul_sample_ul"] = tube.loading_buffer_add_per_10ul_sample_ul
+    for key, val in (
+        ("effective_mw_da", tube.effective_mw_da),
+        ("estimated_conc_ng_ul", tube.estimated_conc_ng_ul),
+        ("estimated_molarity_um", tube.estimated_molarity_um),
+        ("total_amount_ng", tube.total_amount_ng),
+        ("total_amount_ug", tube.total_amount_ug),
+        ("total_amount_pmol", tube.total_amount_pmol),
+        ("total_amount_nmol", tube.total_amount_nmol),
+        ("working_volume_1x_ml", tube.working_volume_1x_ml),
+        ("loading_buffer_add_per_10ul_sample_ul", tube.loading_buffer_add_per_10ul_sample_ul),
+    ):
+        if val is not None:
+            d[key] = val
     return d
 
 
@@ -261,6 +270,7 @@ def _handle_tube_new_box_sheet(args: argparse.Namespace) -> None:
         storage_temp=args.storage_temp,
         tube_type=args.tube_type,
         description=args.description,
+        box_type=getattr(args, "box_type", None),
     )
     out_path = generate_box_logging_sheet(
         output_path=args.output,
@@ -338,6 +348,7 @@ def _handle_tube_mass_box_sheets(args: argparse.Namespace) -> None:
                 slots=args.slots,
                 color_tag=color,
                 storage_temp=args.storage_temp,
+                box_type=getattr(args, "box_type", None),
             )
         )
 
@@ -388,6 +399,8 @@ def _handle_tube_add(args: argparse.Namespace) -> None:
             slots=args.slots,
             color_tag=args.box_color,
             box_id=args.box_id,
+            storage_temp=getattr(args, "storage_temp", None),
+            box_type=getattr(args, "box_type", None),
             default_maker_id=eff_maker,
             default_owner_id=eff_owner,
             default_communal=bool(comm_flag) if comm_flag is not None else False,
@@ -474,6 +487,14 @@ def _handle_tube_add(args: argparse.Namespace) -> None:
 def _handle_tube_list_or_search(args: argparse.Namespace) -> None:
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
+    reg: Optional[LabResourceRegistry] = None
+    db_arg = getattr(args, "db", None)
+    if db_arg or getattr(args, "query", "") or getattr(args, "seq_query", None):
+        reg = LabResourceRegistry(db_arg)
+        if os.path.isfile(reg.db_path):
+            reg.init_db()
+        elif not db_arg:
+            reg = None
     matched = inv.filter_tubes(
         query=getattr(args, "query", "") or "",
         sample_type=getattr(args, "sample_type", None),
@@ -483,6 +504,7 @@ def _handle_tube_list_or_search(args: argparse.Namespace) -> None:
         freezer_location=getattr(args, "freezer", None),
         status=getattr(args, "status", None),
         sequence_query=getattr(args, "seq_query", None),
+        registry=reg,
     )
     payload = {
         "status": "success",
@@ -642,9 +664,40 @@ def _handle_tube_box_map(args: argparse.Namespace) -> None:
         print(f" {row_letter}  " + " ".join(cells))
 
 
+def _sync_excel_files_to_eln_db(
+    file_paths: Sequence[str],
+    policy: str,
+    auto_register_seqs: bool,
+    registry_db_path: Optional[str],
+    eln_db_path: Optional[str],
+) -> Dict[str, int]:
+    """Push updated .xlsx sheets directly into the persistent ELN SQLite store."""
+    from .eln.services.inventory_service import InventoryService
+    from .eln.storage.sqlite_store import SQLiteStore
+
+    target_db = eln_db_path or os.path.expanduser("~/.biolabcalc/eln_store.sqlite")
+    store = SQLiteStore(db_path=target_db)
+    totals = {"inserted": 0, "updated": 0, "skipped": 0, "boxes_created": 0}
+    try:
+        svc = InventoryService(store=store)
+        for fp in file_paths:
+            with open(fp, "rb") as fh:
+                res = svc.import_tubes_excel_bytes(
+                    fh.read(),
+                    conflict_policy=policy,
+                    auto_register_sequences=auto_register_seqs,
+                    registry_db_path=registry_db_path,
+                )
+            for key in totals:
+                totals[key] += int(res.get(key, 0) or 0)
+    finally:
+        store.close()
+    return totals
+
+
 def _handle_tube_import_excel(args: argparse.Namespace) -> None:
     try:
-        from .excel_extension import batch_import_tubes_from_excel
+        from .excel_extension import _auto_register_tube_sequences, parse_excel_inventory
     except ImportError as exc:
         _die(f"openpyxl is required to import Excel workbooks: {exc}")
 
@@ -652,38 +705,47 @@ def _handle_tube_import_excel(args: argparse.Namespace) -> None:
     inv = _load_inventory(inv_path)
     create_inventory_snapshot(inv, reason="import_excel", snapshot_dir=getattr(args, "snapshot_dir", None))
     policy = _normalize_conflict_policy(args.conflict)
-    tubes = batch_import_tubes_from_excel(args.input, registry_db_path=args.db)
+    parsed = parse_excel_inventory(args.input, registry_db_path=args.db)
+    for box_spec in parsed["boxes"]:
+        inv = inv.add_box(box_spec)
+    tubes = parsed["tubes"]
     inv, stats = inv.merge_tubes(tubes, conflict_policy=policy)
 
+    registered_sequences = 0
     if args.auto_register_seqs:
         reg = LabResourceRegistry(args.db)
         reg.init_db()
-        for t in tubes:
-            if t.sequence:
-                reg.upsert_sequence(
-                    SequenceEntry(
-                        name=t.sample_name,
-                        sequence=t.sequence,
-                        alt_names=t.alt_names,
-                        biomolecule_type=t.sample_type or "DNA",
-                        cycle_number=t.cycle_number,
-                        reference_number=t.reference_number,
-                    )
-                )
+        registered_sequences = _auto_register_tube_sequences(reg, tubes)
 
     saved_path = _save_inventory(inv, inv_path)
-    payload = {
+    eln_stats: Optional[Dict[str, int]] = None
+    if getattr(args, "sync_eln", False) or getattr(args, "eln_db", None):
+        eln_stats = _sync_excel_files_to_eln_db(
+            [args.input],
+            policy=policy,
+            auto_register_seqs=bool(args.auto_register_seqs),
+            registry_db_path=args.db,
+            eln_db_path=getattr(args, "eln_db", None),
+        )
+
+    payload: Dict[str, Any] = {
         "status": "success",
         "inventory_path": saved_path,
+        "boxes_synced": len(parsed["boxes"]),
         "imported_rows": len(tubes),
         "merge_stats": stats,
+        "registered_sequences": registered_sequences,
     }
+    if eln_stats is not None:
+        payload["eln_sync_stats"] = eln_stats
     if args.json:
         _dump_json(payload, compact=args.compact)
         return
     _header("Excel Tubes Imported", args)
-    print(f"Parsed : {len(tubes)} tube(s) from {args.input}")
+    print(f"Parsed : {len(tubes)} tube(s), {len(parsed['boxes'])} box(es) from {args.input}")
     print(f"Merge  : inserted={stats['inserted']} updated={stats['updated']} skipped={stats['skipped']}")
+    if eln_stats is not None:
+        print(f"ELN DB : inserted={eln_stats['inserted']} updated={eln_stats['updated']} skipped={eln_stats['skipped']}")
     print(f"Saved  : {saved_path}")
 
 
@@ -708,7 +770,16 @@ def _handle_tube_import_dir(args: argparse.Namespace) -> None:
     saved_path = _save_inventory(new_inv, inv_path)
     file_count = len(res["files_imported"])
     tube_count = int(res.get("tubes_imported", 0))
-    payload = {
+    eln_stats: Optional[Dict[str, int]] = None
+    if (getattr(args, "sync_eln", False) or getattr(args, "eln_db", None)) and res["files_imported"]:
+        eln_stats = _sync_excel_files_to_eln_db(
+            res["files_imported"],
+            policy=policy,
+            auto_register_seqs=bool(args.auto_register_seqs),
+            registry_db_path=args.db,
+            eln_db_path=getattr(args, "eln_db", None),
+        )
+    payload: Dict[str, Any] = {
         "status": "success",
         "inventory_path": saved_path,
         "files_imported": res["files_imported"],
@@ -717,12 +788,16 @@ def _handle_tube_import_dir(args: argparse.Namespace) -> None:
         "stats": res["stats"],
         "registered_sequences": res.get("registered_sequences", 0),
     }
+    if eln_stats is not None:
+        payload["eln_sync_stats"] = eln_stats
     if args.json:
         _dump_json(payload, compact=args.compact)
         return
     _header("Directory Batch Excel Import Complete", args)
     print(f"Files  : {file_count} workbook(s) ingested")
     print(f"Tubes  : {tube_count} parsed | inserted={res['stats']['inserted']} updated={res['stats']['updated']} skipped={res['stats']['skipped']}")
+    if eln_stats is not None:
+        print(f"ELN DB : inserted={eln_stats['inserted']} updated={eln_stats['updated']} skipped={eln_stats['skipped']}")
     print(f"Saved  : {saved_path}")
 
 
@@ -1171,6 +1246,7 @@ def handle_tube(args: argparse.Namespace) -> None:
         "export-excel": _handle_tube_export_excel,
         "box-map": _handle_tube_box_map,
         "import-excel": _handle_tube_import_excel,
+        "sync-excel": _handle_tube_import_excel,
         "import-dir": _handle_tube_import_dir,
         "import-csv": _handle_tube_import_csv,
         "export-fasta": _handle_tube_export_fasta,
@@ -1373,15 +1449,20 @@ def _handle_registry_export_catalog(args: argparse.Namespace) -> None:
         os.replace(tmp_path, out_path)
     else:
         fieldnames = [
-            "name",
-            "alt_names",
-            "category",
-            "acronym",
-            "cycle_number",
-            "composition_summary",
-            "reference_number",
-            "sequence",
-            "notes",
+            "Name",
+            "Acronym",
+            "Primary Alt Name",
+            "All Aliases",
+            "Category/Type",
+            "Composition",
+            "Optional Sequence",
+            "Length",
+            "MW (Da)",
+            "Default Conc",
+            "Default Unit",
+            "Vendor",
+            "Ref / Cat #",
+            "Author / Notes",
         ]
         tmp_path = f"{out_path}.tmp.{os.getpid()}"
         with open(tmp_path, "w", encoding="utf-8", newline="") as fh:
@@ -1389,7 +1470,7 @@ def _handle_registry_export_catalog(args: argparse.Namespace) -> None:
             writer.writerow(fieldnames)
             for row in rows:
                 writer.writerow([
-                    _csv_cell(", ".join(row.get(k) or []) if k == "alt_names" and isinstance(row.get(k), (list, tuple)) else row.get(k))
+                    _csv_cell(row.get(k)) if row.get(k) is not None else ""
                     for k in fieldnames
                 ])
         os.replace(tmp_path, out_path)
@@ -1662,10 +1743,11 @@ def register_inventory_subparsers(
     p_nbs = tube_sub.add_parser("new-box-sheet", parents=[common], help="Generate a color-coded Excel box logging sheet with dropdowns")
     p_nbs.add_argument("--box-label", default="Freezer Box 1", help="Human-readable box label")
     p_nbs.add_argument("--box-id", default=None, help="Stable box ID (optional)")
-    p_nbs.add_argument("--freezer", default="-80°C Cryo Vault", help="Freezer name / location")
+    p_nbs.add_argument("--freezer", default="Cryo Vault", help="Freezer name / location")
     p_nbs.add_argument("--rack", default=None, help="Rack or shelf identifier")
-    p_nbs.add_argument("--storage-temp", default="-80°C", help="Storage temperature label")
-    p_nbs.add_argument("--slots", type=int, default=81, choices=[81, 100], help="Box capacity (81 for 9x9, 100 for 10x10)")
+    p_nbs.add_argument("--storage-temp", default="-20°C", help="Storage temperature label")
+    p_nbs.add_argument("--slots", type=int, default=81, help="Box/half-box/tray capacity (e.g. 24 tray, 45 half-box, 48/96 tray, 81, 100)")
+    p_nbs.add_argument("--box-type", default=None, help="Explicit layout (e.g. 9x9, 10x10, 5x9, half-box, 4x6, 24-well, 48-well, 96-well, tray)")
     p_nbs.add_argument("--box-color", default="blue", help="Color tag (blue, green, red, yellow, purple, orange, teal, gray)")
     p_nbs.add_argument("--tube-type", default=None, help="Tube format (e.g. 1.5 mL Microcentrifuge)")
     p_nbs.add_argument("--description", default=None, help="Box notes/description")
@@ -1686,9 +1768,10 @@ def register_inventory_subparsers(
     p_mbs.add_argument("--count", type=int, default=10, help="Number of freezer boxes to generate")
     p_mbs.add_argument("--prefix", default="Box", help="Box label prefix")
     p_mbs.add_argument("--start-index", type=int, default=1, help="Starting box index")
-    p_mbs.add_argument("--freezer", default="-80°C Cryo Vault", help="Freezer location")
+    p_mbs.add_argument("--freezer", default="Cryo Vault", help="Freezer location")
     p_mbs.add_argument("--storage-temp", default="-80°C", help="Storage temperature")
-    p_mbs.add_argument("--slots", type=int, default=81, choices=[81, 100], help="Slots per box (81 or 100)")
+    p_mbs.add_argument("--slots", type=int, default=81, help="Slots per box/half-box/tray (e.g. 24, 45, 48, 81, 96, 100)")
+    p_mbs.add_argument("--box-type", default=None, help="Explicit layout (9x9, 10x10, 5x9, half-box, 4x6, 24-well, 48-well, 96-well, tray)")
     p_mbs.add_argument("--colors", default=None, help="Comma-separated cycle of box colors")
     p_mbs.add_argument("--layout", choices=["per_box", "combined"], default="per_box", help="per_box directory or single combined .xlsx")
     p_mbs.add_argument("--include-reagents-folder", dest="include_reagents_folder", action="store_true", default=True, help="Include General_Reagents/ subfolder (default: True)")
@@ -1717,10 +1800,12 @@ def register_inventory_subparsers(
     p_add.add_argument("--vendor", default=None, help="Vendor name")
     p_add.add_argument("--ref", dest="ref_id", default=None, help="Notebook / catalog reference ID")
     p_add.add_argument("--freezer", default="-80°C Cryo Vault", help="Freezer name")
+    p_add.add_argument("--storage-temp", default="-80°C", help="Storage temperature string (e.g. -80C, -20°C, 4C)")
     p_add.add_argument("--box-label", default="General Box", help="Target box label")
     p_add.add_argument("--box-id", default=None, help="Target box ID (optional)")
     p_add.add_argument("--box-color", default="blue", help="Box color if box is created on-the-fly")
-    p_add.add_argument("--slots", type=int, default=81, choices=[81, 100], help="Box capacity if created on-the-fly")
+    p_add.add_argument("--slots", type=int, default=81, help="Box/half-box/tray capacity if created on-the-fly (e.g. 24, 45, 48, 81, 96, 100)")
+    p_add.add_argument("--box-type", default=None, help="Box/half-box/tray layout if created on-the-fly (e.g. 5x9, half-box, 24-well, 96-well, tray)")
     p_add.add_argument("--slot", default=None, help="Coordinate slot (e.g. A1); auto-picks next free slot if omitted")
     p_add.add_argument("--date-made", default=None, help="Date made (YYYY-MM-DD)")
     p_add.add_argument("--expires", default=None, help="Expiration date (YYYY-MM-DD)")
@@ -1741,11 +1826,12 @@ def register_inventory_subparsers(
     p_list.add_argument("--type", dest="sample_type", default=None, help="Filter by sample type")
     p_list.add_argument("--status", default=None, help="Filter by status")
     p_list.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_list.add_argument("--db", default=None, help="Optional SQLite resource registry path")
     _add_json_flags(p_list)
 
-    p_search = tube_sub.add_parser("search", parents=[common], help="Search tubes across names, aliases, cycles, sequences, and custom fields")
-    p_search.add_argument("--query", default="", help="Free-text query (matches name, aliases, composition, custom fields, ref #)")
-    p_search.add_argument("--seq-query", default=None, help="Substring query within sequence")
+    p_search = tube_sub.add_parser("search", parents=[common], help="Search tubes across names, aliases, cycles, linked sequences/proteins, and custom fields")
+    p_search.add_argument("--query", default="", help="Free-text query (matches name, aliases, linked proteins/sequences, composition, custom fields, ref #)")
+    p_search.add_argument("--seq-query", default=None, help="Substring query within sequence or linked protein/construct")
     p_search.add_argument("--cycle", default=None, help="Filter by cycle number")
     p_search.add_argument("--type", dest="sample_type", default=None, help="Filter by sample type")
     p_search.add_argument("--protein-type", default=None, help="Filter by protein subtype")
@@ -1753,6 +1839,7 @@ def register_inventory_subparsers(
     p_search.add_argument("--freezer", default=None, help="Filter by freezer location")
     p_search.add_argument("--status", default=None, help="Filter by status")
     p_search.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_search.add_argument("--db", default=None, help="Optional SQLite resource registry path")
     _add_json_flags(p_search)
 
     p_cons = tube_sub.add_parser("consume", parents=[common], help="Consume volume from a tube and increment freeze-thaw counter")
@@ -1782,18 +1869,34 @@ def register_inventory_subparsers(
     p_map.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
     _add_json_flags(p_map)
 
-    p_impx = tube_sub.add_parser("import-excel", parents=[common], help="Import tubes & custom columns from an Excel sheet")
+    p_impx = tube_sub.add_parser("import-excel", parents=[common], help="Import/update boxes, tubes & custom columns from an Excel sheet")
     p_impx.add_argument("-i", "--input", required=True, help="Input .xlsx file path")
-    p_impx.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="skip", help="Conflict policy")
-    p_impx.add_argument("--auto-register-seqs", action="store_true", help="Auto-upsert sequences into registry")
+    p_impx.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="upsert", help="Conflict policy (default: upsert)")
+    p_impx.add_argument("--auto-register-seqs", action="store_true", help="Auto-upsert sequences and proteins into registry DB")
+    p_impx.add_argument("--sync-eln", action="store_true", help="Also sync imported rows into the ELN SQLite database")
+    p_impx.add_argument("--eln-db", default=None, help="Optional ELN SQLite store path (implies ELN sync)")
     p_impx.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
     p_impx.add_argument("--db", default=None, help="Optional SQLite resource registry path")
     _add_json_flags(p_impx)
 
+    p_synx = tube_sub.add_parser("sync-excel", parents=[common], help="Update databases directly from an edited Excel sheet")
+    p_synx.add_argument("-i", "--input", required=True, help="Updated .xlsx file path")
+    p_synx.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="upsert", help="Conflict policy (default: upsert)")
+    p_synx.add_argument("--auto-register-seqs", dest="auto_register_seqs", action="store_true", default=True, help="Auto-upsert sequences/proteins into registry DB (default: True)")
+    p_synx.add_argument("--no-auto-register-seqs", dest="auto_register_seqs", action="store_false", help="Skip registry DB upsert")
+    p_synx.add_argument("--sync-eln", dest="sync_eln", action="store_true", default=True, help="Sync into ELN SQLite database (default: True)")
+    p_synx.add_argument("--no-sync-eln", dest="sync_eln", action="store_false", help="Update JSON + registry DB only")
+    p_synx.add_argument("--eln-db", default=None, help="Optional ELN SQLite store path")
+    p_synx.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_synx.add_argument("--db", default=None, help="Optional SQLite resource registry path")
+    _add_json_flags(p_synx)
+
     p_impd = tube_sub.add_parser("import-dir", parents=[common], help="Recursively ingest a folder of Excel box sheets & General_Reagents")
     p_impd.add_argument("-i", "--input", required=True, help="Input directory containing .xlsx sheets")
     p_impd.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="upsert", help="Conflict policy")
-    p_impd.add_argument("--auto-register-seqs", action="store_true", help="Auto-upsert sequences into registry")
+    p_impd.add_argument("--auto-register-seqs", action="store_true", help="Auto-upsert sequences/proteins into registry DB")
+    p_impd.add_argument("--sync-eln", action="store_true", help="Also sync imported sheets into the ELN SQLite database")
+    p_impd.add_argument("--eln-db", default=None, help="Optional ELN SQLite store path (implies ELN sync)")
     p_impd.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
     p_impd.add_argument("--db", default=None, help="Optional SQLite resource registry path")
     _add_json_flags(p_impd)
@@ -1991,7 +2094,7 @@ def register_inventory_subparsers(
     p_usm = user_sub.add_parser("set-me", parents=[common], help="Configure your local active researcher profile once")
     p_usm.add_argument("--name", required=True, help="Full name (e.g. 'Researcher One')")
     p_usm.add_argument("--user-id", default=None, help="Explicit user ID slug (auto-derived if omitted)")
-    p_usm.add_argument("--initials", default=None, help="Initials (e.g. 'KL')")
+    p_usm.add_argument("--initials", default=None, help="Initials (e.g. 'R1')")
     p_usm.add_argument("--email", default=None, help="Lab email (optional)")
     p_usm.add_argument("--role", default=None, help="Lab role (e.g. 'PhD Candidate', 'Postdoc', 'PI')")
     p_usm.add_argument("--default-communal", action="store_true", help="Mark tubes logged by you communal by default")

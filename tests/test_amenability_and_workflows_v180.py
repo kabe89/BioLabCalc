@@ -265,8 +265,8 @@ class TestAmenabilityAndWorkflowsV180(unittest.TestCase):
             generate_lab_notebook_template(xlsx_path)
             wb = openpyxl.load_workbook(xlsx_path, read_only=False)
             try:
-                self.assertEqual(len(wb.sheetnames), 11)
-                for tab in ("Dose_Response_4PL", "Enzyme_Kinetics", "qPCR_ddCt", "NGS_Pooling"):
+                self.assertEqual(len(wb.sheetnames), 12)
+                for tab in ("Dose_Response_4PL", "Enzyme_Kinetics", "qPCR_ddCt", "NGS_Pooling", "Tube_Freezer_Inventory"):
                     self.assertIn(tab, wb.sheetnames)
                     ws = wb[tab]
                     self.assertTrue(ws.sheet_properties.pageSetUpPr.fitToPage)

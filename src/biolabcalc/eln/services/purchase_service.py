@@ -170,16 +170,33 @@ class PurchaseService:
             if lot_number:
                 order["lot_number"] = lot_number.strip()
 
+            box_data = self._store.get_entity("inventory_box", target_box) or {}
+            max_cols = int(box_data.get("col_count") or 9)
+            max_rows = int(box_data.get("row_count") or 9)
+            base_slot = (slot or "A1").strip().upper()
+            row_start = max(0, (ord(base_slot[0]) - ord("A")) if base_slot and base_slot[0].isalpha() else 0)
+            try:
+                col_start = max(0, int(base_slot[1:]) - 1) if len(base_slot) > 1 else 0
+            except ValueError:
+                col_start = 0
+            start_idx = row_start * max_cols + col_start
+
             tubes: List[Dict[str, Any]] = []
             count = max(1, int(aliquot_count))
             for i in range(count):
+                pos = start_idx + i
+                r_idx = pos // max_cols
+                c_idx = (pos % max_cols) + 1
+                if r_idx >= max_rows:
+                    raise ValueError(f"Box '{target_box}' does not have enough capacity for {count} aliquots starting at {base_slot}.")
+                aliq_slot = f"{chr(ord('A') + r_idx)}{c_idx}" if count > 1 else base_slot
                 tube_id = f"TUBE-PO-{uuid.uuid4().hex[:8].upper()}"
                 tube_record = {
                     "tube_id": tube_id,
                     "barcode": f"BC-{tube_id}",
                     "sample_name": f"{order['item_name']} (Lot: {order.get('lot_number') or 'N/A'}" + (f" #{i+1})" if count > 1 else ")"),
                     "box_id": target_box,
-                    "slot": f"A{i+1}" if count > 1 else slot,
+                    "slot": aliq_slot,
                     "volume_ul": 1000.0,
                     "concentration": concentration or "Stock",
                     "vendor": order["vendor"],

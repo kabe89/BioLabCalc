@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -20,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...gels import LADDER_CATALOG
+from ...tube_inventory import _atomic_write_text
 from .audit_service import get_audit_service
 from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
 
@@ -233,23 +233,8 @@ class GelService:
     def save_state(self, filepath: Optional[str] = None) -> str:
         """Persist gel records atomically to disk."""
         target_path = filepath or self._storage_path or os.path.expanduser("~/.biolabcalc/gels.json")
-        dir_name = os.path.dirname(os.path.abspath(target_path))
-        if dir_name and not os.path.exists(dir_name):
-            os.makedirs(dir_name, exist_ok=True)
         data = self.export_state_dict()
-        temp_fd, temp_file = tempfile.mkstemp(dir=dir_name, prefix=".tmp_gels_", suffix=".json")
-        try:
-            with open(temp_fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-            os.replace(temp_file, target_path)
-        except Exception:
-            if os.path.exists(temp_file):
-                try:
-                    os.remove(temp_file)
-                except OSError:
-                    pass
-            raise
-        return target_path
+        return _atomic_write_text(target_path, json.dumps(data, indent=2), prefix=".tmp_gels_")
 
     def load_state(self, filepath: Optional[str] = None) -> bool:
         """Load gel records from disk."""

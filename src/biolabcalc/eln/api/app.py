@@ -227,6 +227,26 @@ class ASGIApplication:
             else:
                 data = result
 
+            if isinstance(data, dict) and data.get("_binary"):
+                raw_bytes = data.get("content") or b""
+                if isinstance(raw_bytes, bytearray):
+                    raw_bytes = bytes(raw_bytes)
+                ctype = str(data.get("content_type") or "application/octet-stream")
+                fname = data.get("filename")
+                resp_headers = {"content-type": ctype}
+                if fname:
+                    safe_name = os.path.basename(str(fname)).replace('"', "")
+                    resp_headers["content-disposition"] = f'attachment; filename="{safe_name}"'
+                return {
+                    "status_code": status_code,
+                    "json": None,
+                    "body": raw_bytes,
+                    "_binary": True,
+                    "content_type": ctype,
+                    "filename": fname,
+                    "headers": resp_headers,
+                }
+
             body_bytes = json.dumps(data, default=str).encode("utf-8")
             return {"status_code": status_code, "json": data, "body": body_bytes}
 
@@ -261,12 +281,30 @@ class ASGIApplication:
         headers_raw = scope.get("headers", [])
         headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in headers_raw}
 
-        body_bytes = b""
+        max_body_bytes = 50 * 1024 * 1024 if "/excel/" in path or "/import" in path else 10 * 1024 * 1024
+        content_len_hdr = headers.get("content-length")
+        if content_len_hdr:
+            try:
+                if int(content_len_hdr) > max_body_bytes:
+                    await self._send_json_response(send, 413, {"status": "error", "message": "Request body too large"})
+                    return
+            except ValueError:
+                pass
+
+        chunks: List[bytes] = []
+        total_len = 0
         more_body = True
         while more_body:
             message = await receive()
-            body_bytes += message.get("body", b"")
+            chunk = message.get("body", b"")
+            if chunk:
+                total_len += len(chunk)
+                if total_len > max_body_bytes:
+                    await self._send_json_response(send, 413, {"status": "error", "message": "Request body too large"})
+                    return
+                chunks.append(chunk)
             more_body = message.get("more_body", False)
+        body_bytes = b"".join(chunks)
 
         payload: Optional[Dict[str, Any]] = None
         if body_bytes:
@@ -319,6 +357,15 @@ class ASGIApplication:
                     return
 
         res = self.dispatch_sync(method=method, path=full_path, payload=payload, headers=headers)
+        if res.get("_binary"):
+            await self._send_binary_response(
+                send,
+                res["status_code"],
+                res.get("body", b""),
+                content_type=res.get("content_type", "application/octet-stream"),
+                filename=res.get("filename"),
+            )
+            return
         await self._send_json_response(send, res["status_code"], res["json"])
 
     async def _handle_websocket(self, scope: Dict[str, Any], receive: Callable, send: Callable) -> None:
@@ -377,12 +424,32 @@ class ASGIApplication:
         """Send 204 response with CORS headers."""
         headers = [
             (b"access-control-allow-origin", b"*"),
-            (b"access-control-allow-methods", b"GET, POST, PUT, DELETE, OPTIONS"),
+            (b"access-control-allow-methods", b"GET, POST, PUT, PATCH, DELETE, OPTIONS"),
             (b"access-control-allow-headers", b"Content-Type, Authorization, X-Requested-With"),
             (b"access-control-max-age", b"86400"),
         ]
         await send({"type": "http.response.start", "status": 204, "headers": headers})
         await send({"type": "http.response.body", "body": b""})
+
+    async def _send_binary_response(
+        self,
+        send: Callable,
+        status_code: int,
+        content: bytes,
+        content_type: str = "application/octet-stream",
+        filename: Optional[str] = None,
+    ) -> None:
+        """Send raw binary file response (e.g. .xlsx exports) with attachment disposition."""
+        headers = [
+            (b"content-type", content_type.encode("ascii")),
+            (b"content-length", str(len(content)).encode("ascii")),
+            (b"access-control-allow-origin", b"*"),
+        ]
+        if filename:
+            safe_name = os.path.basename(str(filename)).replace('"', "")
+            headers.append((b"content-disposition", f'attachment; filename="{safe_name}"'.encode("latin1")))
+        await send({"type": "http.response.start", "status": status_code, "headers": headers})
+        await send({"type": "http.response.body", "body": content})
 
     async def _send_json_response(self, send: Callable, status_code: int, data: Any) -> None:
         """Send JSON response with CORS headers."""
@@ -475,14 +542,19 @@ class TestClient:
 
         response_status = 200
         response_body = b""
+        response_headers: Dict[str, str] = {}
 
         async def receive() -> Dict[str, Any]:
             return {"type": "http.request", "body": body_bytes, "more_body": False}
 
         async def send(message: Dict[str, Any]) -> None:
-            nonlocal response_status, response_body
+            nonlocal response_status, response_body, response_headers
             if message["type"] == "http.response.start":
                 response_status = message["status"]
+                response_headers = {
+                    k.decode("latin1").lower(): v.decode("latin1")
+                    for k, v in message.get("headers", [])
+                }
             elif message["type"] == "http.response.body":
                 response_body += message.get("body", b"")
 
@@ -499,6 +571,7 @@ class TestClient:
             "status_code": response_status,
             "json": parsed_json,
             "body": response_body,
+            "headers": response_headers,
         }
 
     def request(

@@ -9,7 +9,7 @@ from . import config, parsers, storage
 try:
     from .. import __version__
 except ImportError:
-    __version__ = "1.6.0"
+    __version__ = "1.6.5"
 
 __all__ = [
     "__version__",

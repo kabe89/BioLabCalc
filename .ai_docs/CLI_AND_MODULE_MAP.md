@@ -1,6 +1,6 @@
 # CLI Subcommands & Core Module Map
 
-BioLabCalc provides 64 CLI subcommands and 52 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
+BioLabCalc provides 68 CLI subcommands and 60 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
 
 ---
 
@@ -61,14 +61,18 @@ BioLabCalc provides 64 CLI subcommands and 52 core computational modules. This d
 | `purity` | `biolabcalc.spectroscopy` | `handle_purity` | `assess_nanodrop_purity` |
 | `qpcr` | `biolabcalc.qpcr` | `handle_qpcr` | `analyze_ddct, analyze_pfaffl, evaluate_miqe_qc` |
 | `rc` | `biolabcalc.seq_utils` | `handle_rc` | `reverse_complement` |
+| `registry` | `biolabcalc.resource_registry` | `handle_registry` | `LabResourceRegistry, scale_buffer_recipe, import_from_fasta, import_from_genbank` |
 | `report` | `biolabcalc.lab_report` | `handle_report` | `get_active_report, new_lab_report` |
 | `rpa-check` | `biolabcalc.isothermal` | `handle_rpa_check` | `validate_rpa_primers` |
 | `scn` | `biolabcalc.workflows` | `handle_scn` | `build_scn_cloning_workflow` |
 | `sds-page` | `biolabcalc.gels` | `handle_sds_page` | `simulate_sds_page` |
+| `search` | `biolabcalc.lab_search` | `handle_search` | `search_lab_inventory` |
 | `seq` | `biolabcalc.sequence_store` | `handle_seq` | `save_sequence, get_sequence, list_sequences, delete_sequence` |
 | `setup` | `biolabcalc.setup_wizard` | `handle_setup` | `run_setup_wizard` |
 | `stats-qc` | `biolabcalc.stats_qc` | `handle_stats_qc` | `welch_t_test, mann_whitney_u, calculate_assay_qc, grubbs_outlier_test` |
 | `translate` | `biolabcalc.seq_utils` | `handle_translate` | `translate_dna` |
+| `tube` | `biolabcalc.tube_inventory / excel_extension` | `handle_tube` | `TubeInventory, TubeRecord, generate_box_logging_sheet, quick-log, alerts` |
+| `user` | `biolabcalc.lab_users` | `handle_user` | `LabUser, set_active_user, get_active_user, mark_user_left_lab` |
 | `viability` | `biolabcalc.dose_response` | `handle_viability` | `analyze_viability_curve` |
 | `western` | `biolabcalc.western_blot` | `handle_western` | `plan_western_blot, troubleshoot_western_blot` |
 | `wizard` | `biolabcalc.cli` | `handle_wizard` | `run_wizard()` |
@@ -77,7 +81,7 @@ BioLabCalc provides 64 CLI subcommands and 52 core computational modules. This d
 
 ## 📦 Core Python Modules Reference
 
-All 52 core Python modules in `src/biolabcalc/` operate with **zero external dependencies** (`dependencies = []`), standard library math, and strict Python 3.8+ AST compatibility:
+All 60 core Python modules in `src/biolabcalc/` operate with **zero external dependencies** (`dependencies = []`), standard library math, and strict Python 3.8+ AST compatibility:
 
 | Module | Primary Scientific & Architectural Role |
 | :--- | :--- |
@@ -86,9 +90,11 @@ All 52 core Python modules in `src/biolabcalc/` operate with **zero external dep
 | `biolabcalc.automation` | Hamilton / Tecan automated liquid handler script generation, worklist formulation, and deck geometry |
 | `biolabcalc.batch_csv` | High-throughput CSV batch calculator for dilution, PCR, and oligonucleotide preparation pipelines |
 | `biolabcalc.binding_kinetics` | One-site saturation binding, Scatchard analysis, Morrison (1969) quadratic tight-binding solver, SPR 1:1 Langmuir kinetics, and DeltaG thermodynamics |
+| `biolabcalc.buffer_txt` | Core BioLabCalc buffer_txt computational service |
 | `biolabcalc.buffers` | Physiological buffer formulations (Tris, PBS, HEPES, TAE, TBE), pH titration math, and custom recipe builder |
 | `biolabcalc.cell_culture` | Hemocytometer counting, vessel seeding (96-well to T-175), doubling-time confluency, PEI/Lipofectamine transfection, and CRISPR RNP planning |
 | `biolabcalc.cli` | Command-line interface entry point, argument parsing, interactive wizard, and subcommand dispatch |
+| `biolabcalc.cli_inventory` | Modular CLI subcommands for freezer tube inventory, offline registry, user identity, interop, and smart search |
 | `biolabcalc.cloning` | Molecular cloning calculations: restriction digestion, ligation, Gibson assembly, and Golden Gate |
 | `biolabcalc.densitometry` | 1D gel band IOD quantification, rolling-min/linear baseline subtraction, Western normalization, and Bio-Rad lane analysis |
 | `biolabcalc.diagnostics` | Runtime environment diagnostics, system dependency verification, and telemetry audit |
@@ -96,15 +102,18 @@ All 52 core Python modules in `src/biolabcalc/` operate with **zero external dep
 | `biolabcalc.easy` | High-level pythonic convenience wrapper exposing simplified, zero-friction calculation aliases |
 | `biolabcalc.ecoli_growth` | Bacterial growth kinetics (Monod model, doubling time, OD600) and plasmid copy-number estimation |
 | `biolabcalc.enzyme_kinetics` | Michaelis-Menten, Haldane substrate inhibition, global 4-model reversible inhibition ranking, Cheng-Prusoff Ki, and initial velocity |
-| `biolabcalc.excel_extension` | Excel workbook integration, batch worksheet computation, and 11-tab styled lab notebook generation |
+| `biolabcalc.excel_extension` | Excel workbook integration, color-coded box/reagent sheets, Okabe-Ito accessibility, START_HERE onboarding, and 12-tab lab notebook generation |
 | `biolabcalc.fluorescence` | Fluorophore labeling degree calculation (DOL), extinction correction, and fluorescence recovery |
 | `biolabcalc.gel_annotator` | Agarose and SDS-PAGE gel image annotation, band detection, and publication figure generation |
 | `biolabcalc.gels` | Gel electrophoresis migration simulation, molecular weight estimation, and RF curve fitting |
 | `biolabcalc.in_vivo` | Preclinical mouse model documentation, dose calculations, route volume limits, welfare monitoring, and ARRIVE 2.0 reports |
 | `biolabcalc.interactive_gel` | Browser-based standalone interactive gel visualization, band quantification, and annotation app |
 | `biolabcalc.interactive_plasmid` | Interactive vector plasmid map generator with circular/linear SVG rendering and annotation editor |
+| `biolabcalc.inventory_interop` | Zero-dependency FASTA, GenBank (.gb), Benchling/Quartzy CSV, generic TSV adapters, and Markdown/text Bench Cards |
 | `biolabcalc.isothermal` | Isothermal nucleic acid amplification planners for LAMP (10X primer mix + colorimetric Tris check), Phi29 RCA, and RPA primer QC |
-| `biolabcalc.lab_report` | Standardized laboratory experiment report builder with statistical analysis, HTML, and Excel export |
+| `biolabcalc.lab_report` | Standardized laboratory experiment report builder with owner provenance, tube inventory tab, HTML, and Excel export |
+| `biolabcalc.lab_search` | Unified relevance-ranked smart search across tubes, reagents, sequences, proteins, communal stocks, and alumni owners |
+| `biolabcalc.lab_users` | Offline SQLite lab_users registry, set-once user_config.json identity, communal flags, and alumni offboarding |
 | `biolabcalc.molecular_weight` | High-precision molecular weight computation for single/double-stranded DNA, RNA, and proteins |
 | `biolabcalc.ngs_prep` | NGS library molarity calculation, adapter ligation stoichiometry, single/double SPRI cleanup, and multiplex Hamming/2-channel QC |
 | `biolabcalc.pcr` | Polymerase chain reaction master mix formulation, cycling protocol design, and kinetics modeling |
@@ -120,6 +129,7 @@ All 52 core Python modules in `src/biolabcalc/` operate with **zero external dep
 | `biolabcalc.proteomics` | 7-protease in-silico cleavage (proline-block, 0-3 missed cleavages, PTM shifts, m/z, GRAVY) and C18 StageTip prep |
 | `biolabcalc.protocols` | Structured laboratory experimental protocol definitions, timer tracking, and HTML print rendering |
 | `biolabcalc.qpcr` | MIQE-compliant qPCR analysis: Livak ddCt, Pfaffl efficiency-corrected ratios, melt-curve Tm/dimer detection, and QC checks |
+| `biolabcalc.resource_registry` | Offline WAL SQLite lab registry with acronyms, scalable buffer recipes, legacy import, and v_catalog_unified / v_users_directory views |
 | `biolabcalc.restriction_engine` | Restriction endonuclease cleavage prediction, isoschizomers, and fragment size determination |
 | `biolabcalc.seq_utils` | Core nucleotide sequence utilities: validation, reverse complement, GC content, and 6-frame translation |
 | `biolabcalc.sequence_store` | Structured sequence catalog, FASTA persistence, metadata indexing, and checksum verification |
@@ -130,6 +140,8 @@ All 52 core Python modules in `src/biolabcalc/` operate with **zero external dep
 | `biolabcalc.theme` | Minimalist CSS design tokens, WCAG AAA color presets, and atomic theme configuration persistence |
 | `biolabcalc.thermal_shift` | Differential Scanning Fluorimetry (DSF) Savitzky-Golay derivative Tm, Boltzmann sigmoid fitting, van't Hoff enthalpy, and Welch Delta-Tm comparison |
 | `biolabcalc.transcription` | In-vitro transcription (IVT) yield optimization, NTP stoichiometric tuning, and kinetics |
+| `biolabcalc.tube_inventory` | Immutable TEA 9x9/10x10 freezer box & reagent inventory engine with shorthand parsing, aliquots, alerts, and atomic JSON/CSV |
+| `biolabcalc.tube_usability` | Benchtop snapshots/rollback undo, JSONL audit trail, C1*V1=C2*V2 dilution bridge, starter manifests, and cryo-label CSV/SVG sheets |
 | `biolabcalc.units` | Biochemical unit conversions (molar, mass, volume, enzymatic units) with dimensional analysis |
 | `biolabcalc.western_blot` | Western blot antibody dilution calculation, transfer buffer formulation, and troubleshooting |
 | `biolabcalc.workflows` | Multi-step orchestrated laboratory workflows: SCN cloning pipelines and microplate liquid handling |

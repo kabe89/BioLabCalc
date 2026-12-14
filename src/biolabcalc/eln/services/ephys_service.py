@@ -55,7 +55,11 @@ class EphysService:
         Returns:
             Dict[str, Any]: Dictionary containing parsed sweep metadata, current metrics, and SVG trace.
         """
-        raw_bytes = source.encode("utf-8") if isinstance(source, str) and not source.endswith((".abf", ".atf")) else source
+        raw_bytes = (
+            source.encode("utf-8")
+            if isinstance(source, str) and not source.strip().lower().endswith((".abf", ".atf"))
+            else source
+        )
         abf_data = ABFParser.parse(raw_bytes, target_thumbnail_points=target_thumbnail_points)
         return self.analyze_abf_data(abf_data, cell_capacitance_pf=cell_capacitance_pf)
 

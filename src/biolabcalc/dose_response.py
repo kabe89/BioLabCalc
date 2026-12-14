@@ -106,13 +106,17 @@ def _eval_5pl_scalar(
     if x <= 0.0:
         return top if hill_slope >= 0.0 else bottom
     log_ratio = hill_slope * (math.log(x) - math.log(c))
-    if log_ratio > 60.0:
-        denom = math.exp(min(60.0 * asymmetry_g, log_ratio * asymmetry_g))
-        return bottom + (top - bottom) / denom
-    if log_ratio < -60.0:
+    eff = log_ratio * asymmetry_g
+    if log_ratio > 40.0 or eff > 700.0:
+        if eff >= 700.0:
+            return bottom
+        return bottom + (top - bottom) / math.exp(eff)
+    if log_ratio < -40.0:
         return top
-    base = 1.0 + math.exp(log_ratio)
-    return bottom + (top - bottom) / (base ** asymmetry_g)
+    base_log = asymmetry_g * math.log(1.0 + math.exp(log_ratio))
+    if base_log >= 700.0:
+        return bottom
+    return bottom + (top - bottom) / math.exp(base_log)
 
 
 @dataclass(frozen=True)

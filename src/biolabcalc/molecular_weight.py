@@ -2,8 +2,76 @@
 
 from __future__ import annotations
 from dataclasses import dataclass
+import os
 from typing import Dict, Optional, Literal
 from .seq_utils import clean_sequence, reverse_complement, count_bases
+
+DEFAULT_CALCULATION_METHOD: str = "standard"
+THERMOFISHER_CALC_METHOD: str = "thermofisher_legacy"
+
+_THERMOFISHER_METHOD_ALIASES = {
+    "thermo",
+    "thermofisher",
+    "thermofisher_legacy",
+    "legacy_thermofisher",
+    "ambion",
+    "nanodrop",
+}
+
+
+def resolve_calculation_method(method: Optional[str] = None) -> str:
+    """Resolve calculation method ('standard' or 'thermofisher_legacy') from arg, env, or config.yaml."""
+    raw = (method if method is not None else os.environ.get("BIOLABCALC_CALC_METHOD", "")).strip().lower()
+    if not raw:
+        cfg_path = os.path.join(os.getcwd(), "config.yaml")
+        if "\n" not in cfg_path and len(cfg_path) < 255 and os.path.isfile(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        stripped = line.split("#", 1)[0].strip()
+                        if stripped.startswith("calculation_method:"):
+                            raw = stripped.split(":", 1)[1].strip().strip("'\"").lower()
+                            break
+            except OSError:
+                pass
+    if raw in _THERMOFISHER_METHOD_ALIASES:
+        return THERMOFISHER_CALC_METHOD
+    return DEFAULT_CALCULATION_METHOD
+
+
+def get_nanodrop_a260_factor(sample_type: Optional[str] = None) -> float:
+    """Return standard Beer-Lambert A260 conversion factor (ng/uL per 1.0 A260 at 10 mm)."""
+    stype = (sample_type or "").strip().lower()
+    if any(tok in stype for tok in ("ssdna", "primer", "oligo", "aptamer (dna)")):
+        return 33.0
+    if "rna" in stype:
+        return 40.0
+    return 50.0
+
+
+def estimate_mw_from_length(
+    length: int,
+    sample_type: Optional[str] = None,
+    method: Optional[str] = None,
+) -> float:
+    """Estimate macromolecule MW (Da) from length using standard or legacy ThermoFisher formulas."""
+    if length <= 0:
+        return 0.0
+    stype = (sample_type or "").strip().lower()
+    if any(tok in stype for tok in ("protein", "enzyme", "antibody")):
+        return round(float(length) * 110.0, 2)
+    resolved = resolve_calculation_method(method)
+    if resolved == THERMOFISHER_CALC_METHOD:
+        if "dsrna" in stype:
+            return round((float(length) * 641.0) + 318.0, 2)
+        if "rna" in stype:
+            return round((float(length) * 320.5) + 159.0, 2)
+        if any(tok in stype for tok in ("ssdna", "primer", "oligo", "aptamer (dna)")):
+            return round((float(length) * 303.7) + 79.0, 2)
+        return round((float(length) * 607.4) + 157.9, 2)
+    if "rna" in stype:
+        return round(float(length) * 330.0, 2)
+    return round(float(length) * 650.0, 2)
 
 # Average molecular weights for nucleotide residues in a polymer (g/mol)
 DNA_RESIDUE_MW: Dict[str, float] = {

@@ -245,14 +245,21 @@ class CustomExperimentService:
         self._entries: Dict[str, CustomExperimentEntry] = {}
         self._explicit_store = store is not None
         self._store = store or get_sqlite_store()
+        self._last_data_version = self._store.data_version()
         self._reload_from_store()
 
     def _sync_store(self) -> SQLiteStore:
         if self._explicit_store:
+            cur_dv = self._store.data_version()
+            if cur_dv != getattr(self, "_last_data_version", cur_dv):
+                self._last_data_version = cur_dv
+                self._reload_from_store()
             return self._store
         current = get_sqlite_store()
-        if current is not self._store:
+        cur_dv = current.data_version()
+        if current is not self._store or cur_dv != getattr(self, "_last_data_version", None):
             self._store = current
+            self._last_data_version = cur_dv
             self._reload_from_store()
         return self._store
 

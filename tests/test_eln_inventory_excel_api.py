@@ -478,6 +478,169 @@ class TestELNInventoryExcelAPI(unittest.TestCase):
         self.assertEqual(consumed.volume_ul, 0.0)
         self.assertEqual(consumed.status, "Depleted")
 
+    def test_eln_half_box_and_tray_creation_slot_validation_and_missing_404s(self) -> None:
+        hier = self.client.get("/api/inventory/hierarchy")["json"]["hierarchy"]
+        rack_id = hier[0]["units"][0]["racks"][0]["rack_id"]
+
+        r_half = self.client.post(
+            "/api/inventory/boxes",
+            payload={"rack_id": rack_id, "name": "Half Box 1", "box_type": "half_box"},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(r_half["status_code"], 200)
+        hb = r_half["json"]["box"]
+        self.assertEqual((hb["box_type"], hb["row_count"], hb["col_count"]), ("5x9", 5, 9))
+
+        ok_slot = self.client.post(
+            "/api/inventory/tubes",
+            payload={"box_id": hb["box_id"], "slot": "E9", "sample_name": "HalfEnd", "volume_ul": 20.0},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(ok_slot["status_code"], 200)
+        bad_slot = self.client.post(
+            "/api/inventory/tubes",
+            payload={"box_id": hb["box_id"], "slot": "F1", "sample_name": "OutOfHalf", "volume_ul": 20.0},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(bad_slot["status_code"], 400)
+
+        r_tray = self.client.post(
+            "/api/inventory/boxes",
+            payload={"rack_id": rack_id, "name": "PCR Tray 96", "box_type": "96-well"},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(r_tray["status_code"], 200)
+        tr = r_tray["json"]["box"]
+        self.assertEqual((tr["box_type"], tr["row_count"], tr["col_count"]), ("8x12", 8, 12))
+        ok_tray_slot = self.client.post(
+            "/api/inventory/tubes",
+            payload={"box_id": tr["box_id"], "slot": "H12", "sample_name": "TrayCorner", "volume_ul": 15.0},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(ok_tray_slot["status_code"], 200)
+        bad_tray_slot = self.client.post(
+            "/api/inventory/tubes",
+            payload={"box_id": tr["box_id"], "slot": "H13", "sample_name": "TrayOOB", "volume_ul": 15.0},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(bad_tray_slot["status_code"], 400)
+
+        # Missing-ID 404 consistency & strict base64 rejection
+        self.assertEqual(self.client.get("/api/v1/purchases/PO-MISSING")["status_code"], 404)
+        self.assertEqual(self.client.get("/api/v1/in-vivo/experiments/EXP-MISSING")["status_code"], 404)
+        self.assertEqual(self.client.get("/api/v1/reports/progress/REP-MISSING")["status_code"], 404)
+        bad_b64 = self.client.post(
+            "/api/files/upload",
+            payload={"filename": "bad.bin", "content_b64": "not!valid!b64"},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(bad_b64["status_code"], 400)
+
+    @unittest.skipUnless(openpyxl is not None, "openpyxl not installed")
+    def test_excel_import_updates_eln_database_and_linked_t7_rnap_search(self) -> None:
+        import base64
+        import io
+
+        # Export BOX-T7RNAP-01 sheet, edit existing A1 tube + log a new tube in B3, upload via /import/excel
+        resp_dl = self.client.get("/api/inventory/boxes/BOX-T7RNAP-01/export/excel")
+        self.assertEqual(resp_dl["status_code"], 200)
+        wb = openpyxl.load_workbook(io.BytesIO(resp_dl["body"]))
+        try:
+            ws = wb["Box_Log_Sheet"]
+            headers = {
+                str(ws.cell(row=4, column=c).value or "").strip().lower(): c
+                for c in range(1, ws.max_column + 1)
+            }
+            slot_col = headers["slot"]
+            name_col = headers["sample / reagent name"]
+            type_col = headers["sample type"]
+            vol_col = headers["volume"]
+            seq_col = next(c for h, c in headers.items() if "inline sequence" in h)
+            notes_col = headers["notes"]
+
+            for r in range(5, ws.max_row + 1):
+                slot_val = str(ws.cell(row=r, column=slot_col).value or "").strip().upper()
+                if slot_val == "A1":
+                    ws.cell(row=r, column=vol_col, value=777.0)
+                    ws.cell(row=r, column=notes_col, value="Updated volume from edited Excel sheet")
+                elif slot_val == "B3":
+                    ws.cell(row=r, column=type_col, value="Plasmid")
+                    ws.cell(row=r, column=name_col, value="Unknown Plasmid Construct")
+                    ws.cell(row=r, column=vol_col, value=42.0)
+                    # DNA encoding N-terminus of T7 RNAP ("MNTINIAKNDFSDIEL")
+                    ws.cell(row=r, column=seq_col, value="ATGAACACGATTAACATCGCTAAGAACGACTTCTCTGACATCGAACTGGCAGCTATC")
+            buf = io.BytesIO()
+            wb.save(buf)
+            edited_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        finally:
+            wb.close()
+
+        imp = self.client.post(
+            "/api/inventory/import/excel",
+            payload={"content_b64": edited_b64, "conflict_policy": "upsert"},
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(imp["status_code"], 200)
+        stats = imp["json"]["import_stats"]
+        self.assertGreaterEqual(stats["updated"], 1)
+        self.assertGreaterEqual(stats["inserted"], 1)
+
+        grid = self.client.get("/api/inventory/boxes/BOX-T7RNAP-01/grid")["json"]["box_grid"]
+        slots_by_coord = {
+            cell["slot"]: cell["tube"]
+            for row in grid["grid"]
+            for cell in row
+            if cell["tube"] is not None
+        }
+        self.assertAlmostEqual(slots_by_coord["A1"]["volume_ul"], 777.0)
+        self.assertIn("B3", slots_by_coord)
+
+        # Search for "T7 RNA polymerase" across all ELN search endpoints
+        res_tubes = self.client.get("/api/inventory/tubes?q=T7+RNA+polymerase")
+        self.assertEqual(res_tubes["status_code"], 200)
+        tube_names = {t["sample_name"] for t in res_tubes["json"]["tubes"]}
+        self.assertIn("T7RNAP Fraction Pool Eluate", tube_names)
+        self.assertIn("Unknown Plasmid Construct", tube_names)
+
+        res_unified = self.client.get("/api/inventory/search?q=T7+RNA+polymerase")
+        self.assertEqual(res_unified["status_code"], 200)
+        unified_names = {r["name"] for r in res_unified["json"]["results"]}
+        self.assertIn("Unknown Plasmid Construct", unified_names)
+
+        res_global = self.client.get("/api/search?q=T7+RNA+polymerase")
+        self.assertEqual(res_global["status_code"], 200)
+        global_names = {t["sample_name"] for t in res_global["json"]["results"]["tubes"]}
+        self.assertIn("Unknown Plasmid Construct", global_names)
+
+    def test_eln_search_links_t7_rnap_sequences_and_proteins(self) -> None:
+        r_place = self.client.post(
+            "/api/inventory/tubes",
+            payload={
+                "box_id": "BOX-T7RNAP-01",
+                "slot": "C3",
+                "sample_name": "Cryo Aliquot ORF-X",
+                "sample_type": "Plasmid",
+                "volume_ul": 35.0,
+                "sequence": "ATGAACACGATTAACATCGCTAAGAACGACTTCTCTGACATCGAACTGGCAGCTATC",
+            },
+            headers=RESEARCHER_HDR,
+        )
+        self.assertEqual(r_place["status_code"], 200)
+
+        res_tubes = self.client.get("/api/inventory/tubes?q=T7+RNA+polymerase")
+        self.assertEqual(res_tubes["status_code"], 200)
+        names = {t["sample_name"] for t in res_tubes["json"]["tubes"]}
+        self.assertIn("T7RNAP Fraction Pool Eluate", names)
+        self.assertIn("Cryo Aliquot ORF-X", names)
+
+        res_unified = self.client.get("/api/inventory/search?q=T7+RNA+polymerase")
+        self.assertEqual(res_unified["status_code"], 200)
+        self.assertIn("Cryo Aliquot ORF-X", {r["name"] for r in res_unified["json"]["results"]})
+
+        res_global = self.client.get("/api/search?q=T7+RNA+polymerase")
+        self.assertEqual(res_global["status_code"], 200)
+        self.assertIn("Cryo Aliquot ORF-X", {t["sample_name"] for t in res_global["json"]["results"]["tubes"]})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -297,6 +297,22 @@ class ApprovalService:
             logger.warning(f"Failed to persist approval history {event.event_id}: {e}")
 
     @staticmethod
+    def _compute_seal(
+        entry_id: str,
+        author_id: str,
+        data_digest: str,
+        reviewer_id: str,
+        timestamp: str,
+        secret: Optional[str] = None,
+    ) -> str:
+        """Compute seal digest using HMAC-SHA256 when BIOLABCALC_SEAL_SECRET is configured, else SHA-256."""
+        raw = f"{entry_id}:{author_id}:{data_digest}:{reviewer_id}:{timestamp}".encode("utf-8")
+        key = secret if secret is not None else os.environ.get("BIOLABCALC_SEAL_SECRET")
+        if key:
+            return hmac.new(key.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+        return hashlib.sha256(raw).hexdigest()
+
+    @staticmethod
     def verify_seal(
         entry_id: str,
         signature_hash: str,
@@ -304,25 +320,19 @@ class ApprovalService:
         data_digest: str,
         reviewer_id: str,
         timestamp: str,
+        secret: Optional[str] = None,
     ) -> bool:
-        """
-        Verify cryptographic tamper-evident seal against expected SHA-256 hash.
-
-        Calculates:
-            hashlib.sha256(f"{entry_id}:{author_id}:{data_digest}:{reviewer_id}:{timestamp}".encode()).hexdigest()
-
-        Parameter entry_id (str): Target notebook entry identifier.
-        Parameter signature_hash (str): Cryptographic seal to verify.
-        Parameter author_id (str): Original author identifier.
-        Parameter data_digest (str): Cryptographic checksum of notebook entry content.
-        Parameter reviewer_id (str): Approving reviewer identifier.
-        Parameter timestamp (str): Timestamp recorded during sign off.
-        Return Type: bool (True if untampered, False if mismatch or tampered)
-        """
+        """Verify cryptographic tamper-evident seal against expected HMAC/SHA-256 hash."""
         if not signature_hash or not isinstance(signature_hash, str):
             return False
-        expected_raw = f"{entry_id}:{author_id}:{data_digest}:{reviewer_id}:{timestamp}".encode("utf-8")
-        expected_hash = hashlib.sha256(expected_raw).hexdigest()
+        expected_hash = ApprovalService._compute_seal(
+            entry_id=entry_id,
+            author_id=author_id,
+            data_digest=data_digest,
+            reviewer_id=reviewer_id,
+            timestamp=timestamp,
+            secret=secret,
+        )
         return hmac.compare_digest(expected_hash, signature_hash)
 
     def submit_for_review(
@@ -377,9 +387,7 @@ class ApprovalService:
 
             # OPEN_COLLABORATION: Auto-finalized immediately upon submission
             if active_policy == ApprovalPolicy.OPEN_COLLABORATION:
-                signature_hash = hashlib.sha256(
-                    f"{entry_id}:{author_id}:{digest}:{author_id}:{now_iso}".encode("utf-8")
-                ).hexdigest()
+                signature_hash = self._compute_seal(entry_id, author_id, digest, author_id, now_iso)
 
                 record = ApprovalRecord(
                     entry_id=entry_id,
@@ -547,9 +555,7 @@ class ApprovalService:
             if not effective_digest:
                 effective_digest = hashlib.sha256(f"digest:{entry_id}".encode("utf-8")).hexdigest()
 
-            signature_hash = hashlib.sha256(
-                f"{entry_id}:{record.author_id}:{effective_digest}:{clean_reviewer_id}:{now_iso}".encode("utf-8")
-            ).hexdigest()
+            signature_hash = self._compute_seal(entry_id, record.author_id, effective_digest, clean_reviewer_id, now_iso)
 
             record.status = ApprovalStatus.APPROVED
             record.reviewer_id = clean_reviewer_id

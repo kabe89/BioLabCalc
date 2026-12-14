@@ -176,20 +176,29 @@ class SequenceService:
         self._lock = threading.RLock()
         self._explicit_store = store is not None
         self._store = store or get_sqlite_store()
+        self._last_data_version = self._store.data_version()
         self._registry: Dict[str, SequenceEntity] = {}
         self._audit_service = get_audit_service()
-        self._seed_standard_constructs()
         self._load_from_store()
+        self._seed_standard_constructs()
 
     def _sync_store(self) -> SQLiteStore:
         if self._explicit_store:
+            cur_dv = self._store.data_version()
+            if cur_dv != getattr(self, "_last_data_version", cur_dv):
+                self._last_data_version = cur_dv
+                self._registry.clear()
+                self._load_from_store()
+                self._seed_standard_constructs()
             return self._store
         current = get_sqlite_store()
-        if current is not self._store:
+        cur_dv = current.data_version()
+        if current is not self._store or cur_dv != getattr(self, "_last_data_version", None):
             self._store = current
+            self._last_data_version = cur_dv
             self._registry.clear()
-            self._seed_standard_constructs()
             self._load_from_store()
+            self._seed_standard_constructs()
         return self._store
 
     def export_state_dict(self) -> Dict[str, Any]:
@@ -245,37 +254,40 @@ class SequenceService:
             "DAHKQESGIAPNFVHSQDGSHLRKTVVWAHEKYGIESFALIHDSFGTIPADAANLFKAVRETMVDTYESCDVLADFYDQ"
             "FADQLHESQLDKMPALPAKGNLNLRDILESDFAFA"
         )
-        self.register_sequence(
-            entity_id="pET-28a-T7RNAP",
-            name="pET-28a Recombinant T7 RNA Polymerase (N-term 6xHis)",
-            entity_type="protein_construct",
-            sequence=t7rnap_aa,
-            description="Recombinant bacteriophage T7 RNA Polymerase expressed with N-terminal 6xHis tag from pET-28a vector.",
-            tags=["T7RNAP", "Expression", "IVT", "His-tag"],
-            created_by="pi_admin",
-        )
+        if "pET-28a-T7RNAP" not in self._registry:
+            self.register_sequence(
+                entity_id="pET-28a-T7RNAP",
+                name="pET-28a Recombinant T7 RNA Polymerase (N-term 6xHis)",
+                entity_type="protein_construct",
+                sequence=t7rnap_aa,
+                description="Recombinant bacteriophage T7 RNA Polymerase expressed with N-terminal 6xHis tag from pET-28a vector.",
+                tags=["T7RNAP", "Expression", "IVT", "His-tag"],
+                created_by="pi_admin",
+            )
 
         # Standard T7 promoter primer
-        self.register_sequence(
-            entity_id="PRIMER-T7-FWD",
-            name="T7 Promoter Primer",
-            entity_type="primer",
-            sequence="TAATACGACTCACTATAGGG",
-            description="Universal sequencing and PCR forward primer for T7 promoter region.",
-            tags=["Sequencing", "PCR", "T7"],
-            created_by="pi_admin",
-        )
+        if "PRIMER-T7-FWD" not in self._registry:
+            self.register_sequence(
+                entity_id="PRIMER-T7-FWD",
+                name="T7 Promoter Primer",
+                entity_type="primer",
+                sequence="TAATACGACTCACTATAGGG",
+                description="Universal sequencing and PCR forward primer for T7 promoter region.",
+                tags=["Sequencing", "PCR", "T7"],
+                created_by="pi_admin",
+            )
 
         # Standard T7 terminator primer
-        self.register_sequence(
-            entity_id="PRIMER-T7-REV",
-            name="T7 Terminator Primer",
-            entity_type="primer",
-            sequence="GCTAGTTATTGCTCAGCGG",
-            description="Universal sequencing and PCR reverse primer for T7 terminator region.",
-            tags=["Sequencing", "PCR", "T7"],
-            created_by="pi_admin",
-        )
+        if "PRIMER-T7-REV" not in self._registry:
+            self.register_sequence(
+                entity_id="PRIMER-T7-REV",
+                name="T7 Terminator Primer",
+                entity_type="primer",
+                sequence="GCTAGTTATTGCTCAGCGG",
+                description="Universal sequencing and PCR reverse primer for T7 terminator region.",
+                tags=["Sequencing", "PCR", "T7"],
+                created_by="pi_admin",
+            )
 
     def calculate_properties(
         self,

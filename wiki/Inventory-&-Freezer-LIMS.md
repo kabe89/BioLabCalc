@@ -35,11 +35,11 @@ Biological samples are mapped to physical locations through a strict 6-tier rela
 
 ## 🧮 Interactive 2D Freezer Box Visualizer
 
-The web frontend (`eln/web/static/freezer_grid.js`) renders cryogenic storage boxes as interactive 2D grid matrices. The visualizer supports standard laboratory layouts:
-* **$8 \times 8$ Grid**: 64-well cryogenic tube storage boxes.
-* **$9 \times 9$ Grid**: 81-slot standard microcentrifuge box (Rows A–I, Columns 1–9).
-* **$10 \times 10$ Grid**: 100-slot high-density freezer box (Rows A–J, Columns 1–10).
-* **$8 \times 12$ Format**: Standard 96-well format for PCR plates, deep-well blocks, and sample eluates.
+### Grid Container Layout & Box Presets
+The web frontend (`eln/web/static/freezer_grid.js`) renders cryogenic storage boxes, half-boxes, and multi-well trays as interactive 2D grid matrices with dynamic column wrapping, Okabe-Ito colorblind-safe mode, and print-ready layout:
+* **Standard Boxes**: `8x8` (64-well), `9x9` (81-slot microcentrifuge box, Rows A–I, Cols 1–9), `10x10` (100-slot high-density box, Rows A–J, Cols 1–10).
+* **Half-Boxes**: `5x9` / `9x5` / `half_box` (45 slots) and `5x10` / `10x5` (50 slots) for compact cryo racks.
+* **Trays & Multi-Well Plates**: `6-well` (`2x3`), `12-well` (`3x4`), `4x6` / `24-well` / `tray` (24 slots), `6x8` / `48-well` (48 slots), `8x12` / `96-well` (96 slots), `16x24` / `384-well` (384 slots), and custom `RxC` dimensions up to 26 rows.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
@@ -77,9 +77,9 @@ Managing sample integrity requires rigorous tracking of physical consumption and
 ├────────────┬─────────────┬──────────────┬─────────────┬────────────────┤
 │ Date       │ Event       │ Delta Volume │ Remaining   │ Operator       │
 ├────────────┼─────────────┼──────────────┼─────────────┼────────────────┤
-│ 2026-11-10 │ Stock Ingest│ +1000 µL     │ 1000 µL     │ alice_r        │
-│ 2026-11-11 │ IVT Assay #1│ -50 µL       │ 950 µL      │ bob_k          │
-│ 2026-11-12 │ IVT Assay #2│ -100 µL      │ 850 µL      │ alice_r        │
+│ 2026-11-10 │ Stock Ingest│ +1000 µL     │ 1000 µL     │ researcher_01  │
+│ 2026-11-11 │ IVT Assay #1│ -50 µL       │ 950 µL      │ researcher_02  │
+│ 2026-11-12 │ IVT Assay #2│ -100 µL      │ 850 µL      │ researcher_01  │
 └────────────┴─────────────┴──────────────┴─────────────┴────────────────┘
 Freeze-Thaw Counter: 2 Cycles  |  Depletion Status: 85.0% Available
 ```
@@ -112,7 +112,7 @@ transfer = inv.move_tube(
     tube_id="TUBE-T7RNAP-001",
     target_box_id="BOX-T7RNAP-02",
     target_slot="C4",
-    user_id="alice_r",
+    user_id="researcher_01",
     reason="Consolidating active working stocks into benchtop working box.",
 )
 
@@ -140,7 +140,7 @@ Physical Tube: TUBE-T7RNAP-001 (Box T7RNAP-01, Slot A1)
     │
     ├── 3. Daily Notebook Entry
     │      Campaign: CMP-2026-T7RNAP > Day 4: IMAC Purification
-    │      Executed SOP: SOP-EXP-T7RNAP-001 (Fork FORK-001) > Operator: alice_r
+    │      Executed SOP: SOP-EXP-T7RNAP-001 (Fork FORK-001) > Operator: researcher_01
     │
     └── 4. Genetic Construct & Sequence
            Plasmid: pET-28a-T7RNAP (KanR) > Target MW: 98.9 kDa | pI: 6.24 | Ext. Coeff: 140,050 M^-1 cm^-1
@@ -158,7 +158,26 @@ if lineage.get("construct"):
 
 ---
 
+## 📊 Bidirectional Excel Synchronization & CLI Inventory Workflow
+
+Tubes and general reagents can be managed from the ELN web UI, REST API (`/api/inventory/*`), or the zero-dependency CLI (`biolabcalc tube`, `biolabcalc registry`, `biolabcalc user`, `biolabcalc search`):
+
+* **Excel Workbook Round-Trip (`sync-excel` & `POST /api/inventory/import/excel`)**:
+  1. Download a populated box logging sheet (`Download Box Sheet (.xlsx)` or `biolabcalc tube new-box-sheet` / `export-excel`).
+  2. Edit volumes, concentrations, storage buffers (`buffer_or_solvent`, `composition_summary`, `pH`, `pH Temp`), sequences, or add new tubes in Excel.
+  3. Click **Sync Excel (.xlsx) -> DB** in the Freezer Grid toolbar (or run `biolabcalc tube sync-excel -i updated_box.xlsx --sync-eln`). The backend parses `_BioLabCalc_Meta` and table rows, creates missing half-box/tray/standard boxes if needed, upserts updated tubes into SQLite (`inventory_tube`), and registers named DNA/RNA/protein sequences automatically.
+* **Storage Buffer Safety & Degradation Alerts (`storage_buffer_warning`)**:
+  `detect_alerts()` and `biolabcalc tube alerts` validate pH bounds ($0 \le \text{pH} \le 14$) and flag sub-zero (`-80°C`/`-20°C`) protein/enzyme stocks lacking cryoprotectants (glycerol, DMSO, sucrose, trehalose, PEG) or max freeze-thaw limits, Tris buffers recorded without `ph_temp_c`, extreme pH values ($<4$ or $>10$), sodium azide, and reducing agents (DTT/TCEP/$\beta$-ME) stored with antibodies.
+* **Sequence & Protein Cross-Linked Search (`biolabcalc search`, `/api/inventory/search`, `/api/search`)**:
+  Searches match both direct tube metadata and linked `LabResourceRegistry` / `SequenceService` constructs across names, aliases, shorthand (`T7RNAP` $\leftrightarrow$ `T7 RNA polymerase`), `construct_id` / `sequence_ref`, sequence substrings, and 6-frame translated plasmid ORFs. Searching `"T7 RNA polymerase"` locates both purified T7 RNAP protein stocks and unlabeled expression plasmids encoding its sequence.
+* **Anonymized Ownership & Alumni Continuity (`biolabcalc user`)**:
+  Default profiles use role-based anonymized labels (`Principal Investigator`, `Active Researcher`, `Rotation Student`, `Alumni Researcher`) while local researcher configuration (`user_config.json`) supports `mark-left` alumni handoffs that preserve immutable `maker_id` provenance.
+
+---
+
 ## 🔗 Related Documentation
+* [CLI Reference — Tube, Registry, User & Search](CLI-Reference#44-tube) — Full CLI flag and subcommand reference.
+* [Interactive Excel Integration](Interactive-Excel-Integration) — Styled box logging sheets and bidirectional database sync.
 * [Electronic Lab Notebook (ELN)](Electronic-Lab-Notebook-(ELN)) — Web interface overview and freezer tab navigation.
 * [SOP & Protocol Management](SOP-&-Protocol-Management) — Generating sample tubes from completed experimental forks.
 * [GxP Compliance & Audit Trails](GxP-Compliance-&-Audit-Trails) — Audit trail specifications for tube movements and inventory updates.

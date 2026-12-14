@@ -791,6 +791,96 @@ class TestCLITubeCommands(unittest.TestCase):
         )
         self.assertEqual(res_ups["merge_stats"]["updated"], 1)
 
+    @unittest.skipUnless(openpyxl is not None, "openpyxl not installed")
+    def test_tube_sync_excel_updates_json_registry_and_eln_db(self) -> None:
+        from biolabcalc.eln.storage.sqlite_store import SQLiteStore
+
+        exp_xlsx = str(self.tmp_path / "sync_roundtrip.xlsx")
+        eln_db = str(self.tmp_path / "eln_sync.sqlite")
+        _run_cli_json(
+            [
+                "tube",
+                "add",
+                "--name",
+                "T7 RNAP Stock",
+                "--type",
+                "Protein",
+                "--seq",
+                "MNTINIAKNDFSDIELAAIPFNTLADHYGERLAREQLALEHESYEMGEARFRKMFERQLKAGEVADNAAAKPLITTL",
+                "--volume",
+                "50",
+                "--box-label",
+                "Enzymes",
+                "--box-type",
+                "half_box",
+                "--slot",
+                "A1",
+                "--inventory",
+                self.inv_path,
+                "--db",
+                self.db_path,
+                "--json",
+            ]
+        )
+        _run_cli_json(
+            ["tube", "export-excel", "-o", exp_xlsx, "--inventory", self.inv_path, "--db", self.db_path, "--json"]
+        )
+        wb = openpyxl.load_workbook(exp_xlsx)
+        try:
+            ws = wb["Master_Tube_Log"]
+            hdr = {str(ws.cell(row=3, column=c).value or "").strip().lower(): c for c in range(1, ws.max_column + 1)}
+            ws.cell(row=4, column=hdr["volume"], value=120.0)
+            ws.cell(row=4, column=hdr["notes"], value="Updated via Excel sheet")
+            wb.save(exp_xlsx)
+        finally:
+            wb.close()
+
+        synced = _run_cli_json(
+            [
+                "tube",
+                "sync-excel",
+                "-i",
+                exp_xlsx,
+                "--eln-db",
+                eln_db,
+                "--inventory",
+                self.inv_path,
+                "--db",
+                self.db_path,
+                "--json",
+            ]
+        )
+        self.assertEqual(synced["merge_stats"]["updated"], 1)
+        self.assertEqual(synced["registered_sequences"], 1)
+        self.assertEqual(synced["eln_sync_stats"]["inserted"], 1)
+
+        # Verify updated JSON inventory + ELN SQLite store
+        listed = _run_cli_json(
+            ["tube", "search", "--query", "T7 RNAP Stock", "--inventory", self.inv_path, "--db", self.db_path, "--json"]
+        )
+        self.assertAlmostEqual(listed["tubes"][0]["volume_ul"], 120.0)
+        store = SQLiteStore(db_path=eln_db)
+        try:
+            eln_tubes = store.list_entities("inventory_tube")
+            self.assertTrue(any(t.get("sample_name") == "T7 RNAP Stock" and t.get("volume_ul") == 120.0 for t in eln_tubes))
+        finally:
+            store.close()
+
+    def test_anonymized_defaults_across_src(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        for rel in (
+            "src/biolabcalc/cli.py",
+            "src/biolabcalc/cli_inventory.py",
+            "src/biolabcalc/eln/api/auth.py",
+            "src/biolabcalc/eln/schema/seed_data.py",
+            "src/biolabcalc/eln/web/templates/index.html",
+            "src/biolabcalc/eln/web/static/freezer_grid.js",
+        ):
+            txt = (repo_root / rel).read_text(encoding="utf-8")
+            legacy_default_name = bytes.fromhex("4b796c65204c696e696e676572").decode("utf-8")
+            for forbidden in (legacy_default_name, "Dr. Jane Doe", "Dr. Elena Rostova", "Dr. Marcus Bell", "eleanor.vance", "Alex Student"):
+                self.assertNotIn(forbidden, txt, f"Found non-anonymized default {forbidden!r} in {rel}")
+
 
 class TestELNWebFreezerUIWiring(unittest.TestCase):
     def setUp(self) -> None:
@@ -811,6 +901,8 @@ class TestELNWebFreezerUIWiring(unittest.TestCase):
             "getGeneralReagentsExcelUrl()",
             "getBoxExcelUrl(boxId)",
             "getBoxTemplateExcelUrl(boxId)",
+            "importExcel(",
+            "importCsv(",
         ):
             self.assertIn(needle, api_js)
 
@@ -828,6 +920,8 @@ class TestELNWebFreezerUIWiring(unittest.TestCase):
             "Download Box Sheet (.xlsx)",
             "General Reagents (.xlsx)",
             "Export All (.xlsx)",
+            "btn-import-xlsx",
+            "Sync Excel (.xlsx) -> DB",
             "consumeTube",
             "this._escapeHtml(",
         ):

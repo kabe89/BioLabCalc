@@ -77,29 +77,29 @@ def seed_campaign(session: Session) -> Dict[str, str]:
     # 1. Users
     # -------------------------------------------------------------------------
     pi_user = User(
-        email="eleanor.vance@biolabcalc.org",
-        full_name="Dr. Eleanor Vance",
+        email="pi.admin@biolabcalc.org",
+        full_name="Principal Investigator",
         role=UserRole.PRINCIPAL_INVESTIGATOR.value,
         department="Structural Biology & Enzymology",
         is_active=True
     )
     researcher_user = User(
-        email="julian.hayes@biolabcalc.org",
-        full_name="Dr. Julian Hayes",
+        email="researcher.01@biolabcalc.org",
+        full_name="Researcher 01",
         role=UserRole.ACTIVE_RESEARCHER.value,
         department="Recombinant Protein Core",
         is_active=True
     )
     student_user = User(
-        email="maya.patel@biolabcalc.org",
-        full_name="Maya Patel",
+        email="student.01@biolabcalc.org",
+        full_name="Rotation Student 01",
         role=UserRole.ROTATION_STUDENT.value,
         department="Biochemistry Graduate Program",
         is_active=True
     )
     alumni_user = User(
-        email="arthur.pendelton@alumni.biolabcalc.org",
-        full_name="Dr. Arthur Pendelton",
+        email="alumni.01@alumni.biolabcalc.org",
+        full_name="Alumni Researcher 01",
         role=UserRole.ALUMNI.value,
         department="Structural Biology",
         is_active=False

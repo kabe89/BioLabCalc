@@ -74,7 +74,7 @@ def get_purchase(order_id: str, current_user: Optional[UserSession] = None) -> D
     """Retrieve details for a single purchase order."""
     order = purchase_service.get_order(order_id)
     if not order:
-        return {"status": "error", "message": f"Order '{order_id}' not found"}
+        return {"status": "error", "message": f"Order '{order_id}' not found"}, 404
     return {"status": "success", "order": order}
 
 

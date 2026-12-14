@@ -392,8 +392,48 @@ def domesticate_restriction_sites(
                         break
 
                 if not substituted:
-                    # Multi-codon simultaneous swap if single codon was insufficient
-                    pass
+                    # Bounded 2-codon simultaneous swap fallback when single codon cannot remove motif
+                    c_lo = codon_start
+                    c_hi = min(codon_end + 1, len(codons))
+                    window_start = max(0, start_idx - 10)
+                    window_end = min(len(codons) * 3, end_idx + 10)
+                    for c1 in range(c_lo, c_hi):
+                        syns1 = sorted(
+                            SYNONYMOUS_CODONS.get(GENETIC_CODE.get(codons[c1], "*"), (codons[c1],)),
+                            key=lambda c: usage.get(c, 0.0),
+                            reverse=True,
+                        )
+                        for alt1 in syns1:
+                            if alt1 == codons[c1]:
+                                continue
+                            for c2 in range(c1 + 1, c_hi):
+                                syns2 = sorted(
+                                    SYNONYMOUS_CODONS.get(GENETIC_CODE.get(codons[c2], "*"), (codons[c2],)),
+                                    key=lambda c: usage.get(c, 0.0),
+                                    reverse=True,
+                                )
+                                for alt2 in syns2:
+                                    if alt2 == codons[c2]:
+                                        continue
+                                    test_codons = list(codons)
+                                    test_codons[c1] = alt1
+                                    test_codons[c2] = alt2
+                                    test_dna = "".join(test_codons)
+                                    if not any(m in test_dna[window_start:window_end] for m in motifs_to_avoid):
+                                        codons[c1] = alt1
+                                        codons[c2] = alt2
+                                        substituted = True
+                                        break
+                                if substituted:
+                                    break
+                            if substituted:
+                                break
+                        if substituted:
+                            break
+                    if not substituted:
+                        raise ValueError(
+                            f"Unable to domesticate restriction motif '{motif}' around bp {start_idx + 1}..{end_idx} using synonymous codons."
+                        )
 
         if not conflict_found:
             break
@@ -825,32 +865,34 @@ def engineer_plasmid(
         rev_primer_full = f"{leader_clamp}{motif3}{rev_core}"
 
         # Recombinant plasmid sequence assembly
-        # Vector retains 0 .. cut5_top and cut3_top .. L
-        # Insert fragment ligates in: from cut5_top to cut3_top
-        # Regenerating motif5 + pad + insert + motif3
-        left_backbone = vec_seq[:cut5_top]
-        right_backbone = vec_seq[cut3_top:]
-
-        # Insert payload within the excised gap:
-        # Reconstitute restriction cohesive ends
         offset5 = getattr(re5, "cut_offset_top", 1)
         offset3 = getattr(re3, "cut_offset_top", 1)
         overhang5 = motif5[offset5:]
         overhang3_prefix = motif3[:offset3]
         ligated_insert = f"{overhang5}{pad_seq}{clean_insert}{overhang3_prefix}"
 
-        assembled_seq = f"{left_backbone}{ligated_insert}{right_backbone}"
-        insert_plasmid_start = len(left_backbone) + 1
+        if cut5_top <= cut3_top:
+            left_backbone = vec_seq[:cut5_top]
+            right_backbone = vec_seq[cut3_top:]
+            assembled_seq = f"{left_backbone}{ligated_insert}{right_backbone}"
+            insert_plasmid_start = len(left_backbone) + 1
+            cds_start_1based = len(left_backbone) + len(overhang5) + len(pad_seq) + 1
+            excised_len = cut3_top - cut5_top
+            junctions.append(f"5' Junction: Vector(1..{cut5_top}) - {enz5} overhang - Pad({pad_seq or 'none'}) - {gene_name}")
+            junctions.append(f"3' Junction: {gene_name} - {enz3} overhang - Vector({cut3_top+1}..{vec_len})")
+        else:
+            # Wrap-around excision across origin when 3' site precedes 5' site
+            kept_arc = vec_seq[cut3_top:cut5_top]
+            assembled_seq = f"{ligated_insert}{kept_arc}"
+            insert_plasmid_start = 1
+            cds_start_1based = len(overhang5) + len(pad_seq) + 1
+            excised_len = cut3_top + (vec_len - cut5_top)
+            junctions.append(f"5' Junction: Origin Wrap ({cut5_top+1}..{vec_len}, 1..{cut3_top}) excised - {enz5} overhang - Pad({pad_seq or 'none'}) - {gene_name}")
+            junctions.append(f"3' Junction: {gene_name} - {enz3} overhang - Vector({cut3_top+1}..{cut5_top})")
+
         insert_plasmid_end = insert_plasmid_start + len(ligated_insert) - 1
-
-        cds_start_1based = len(left_backbone) + len(overhang5) + len(pad_seq) + 1
         cds_end_1based = cds_start_1based + len(clean_insert) - 1
-
-        excised_len = cut3_top - cut5_top
         length_delta = len(ligated_insert) - excised_len
-
-        junctions.append(f"5' Junction: Vector(1..{cut5_top}) - {enz5} overhang - Pad({pad_seq or 'none'}) - {gene_name}")
-        junctions.append(f"3' Junction: {gene_name} - {enz3} overhang - Vector({cut3_top+1}..{vec_len})")
 
     elif mode == "gibson":
         # Linearization site
@@ -899,11 +941,17 @@ def engineer_plasmid(
             fwd_primer_full = f"CGC{iis_motif}A{overhang_5p}{fwd_core}"
             rev_primer_full = f"CGC{iis_motif}A{reverse_complement(overhang_3p)}{rev_core}"
 
-            assembled_seq = f"{vec_seq[:cut_5p]}{clean_insert}{vec_seq[cut_3p+4:]}"
-            excised_len = (cut_3p + 4) - cut_5p
+            if cut_5p <= cut_3p + 4:
+                assembled_seq = f"{vec_seq[:cut_5p]}{clean_insert}{vec_seq[cut_3p+4:]}"
+                excised_len = (cut_3p + 4) - cut_5p
+                insert_plasmid_start = cut_5p + 1
+            else:
+                kept_arc = vec_seq[cut_3p + 4:cut_5p]
+                assembled_seq = f"{clean_insert}{kept_arc}"
+                excised_len = (cut_3p + 4) + (vec_len - cut_5p)
+                insert_plasmid_start = 1
             length_delta = len(clean_insert) - excised_len
-            insert_plasmid_start = cut_5p + 1
-            insert_plasmid_end = cut_5p + len(clean_insert)
+            insert_plasmid_end = insert_plasmid_start + len(clean_insert) - 1
             cds_start_1based = insert_plasmid_start
             cds_end_1based = insert_plasmid_end
         else:
@@ -930,11 +978,31 @@ def engineer_plasmid(
 
     for feat in vec_record.features:
         # Check if feature was in excised region
-        if mode == "restriction_ligation" and idx5 < idx3:
-            if feat.start >= p_site5_start and feat.end <= p_site3_end:
+        if mode == "restriction_ligation":
+            if idx5 < idx3:
+                if feat.start >= p_site5_start and feat.end <= p_site3_end:
+                    continue
+            else:
+                if feat.start >= p_site5_start or feat.end <= p_site3_end:
+                    continue
+                new_start = feat.start - cut3_top + len(ligated_insert)
+                new_end = feat.end - cut3_top + len(ligated_insert)
+                new_features.append(
+                    PlasmidFeature(feat.name, feat.feature_type, new_start, new_end, feat.strand, feat.color, feat.notes, new_len)
+                )
                 continue
-        elif mode == "golden_gate" and 'ccdB' in feat.name:
-            continue
+        elif mode == "golden_gate":
+            if 'ccdB' in feat.name:
+                continue
+            if idx_5p != -1 and idx_3p != -1 and cut_5p > cut_3p + 4:
+                if feat.start > cut_5p or feat.end <= cut_3p + 4:
+                    continue
+                new_start = feat.start - (cut_3p + 4) + len(clean_insert)
+                new_end = feat.end - (cut_3p + 4) + len(clean_insert)
+                new_features.append(
+                    PlasmidFeature(feat.name, feat.feature_type, new_start, new_end, feat.strand, feat.color, feat.notes, new_len)
+                )
+                continue
 
         # Adjust coordinates for features downstream of insertion
         if feat.start > insert_plasmid_start:

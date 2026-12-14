@@ -8,6 +8,7 @@ deduplication, and Human-In-The-Loop (HITL) OCR token review and manual correcti
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import threading
 import uuid
@@ -287,7 +288,10 @@ def upload_file(payload: Dict[str, Any], current_user: Optional[UserSession] = N
     mime_type = payload.get("mime_type", "application/octet-stream")
 
     if "content_b64" in payload:
-        raw_bytes = base64.b64decode(payload["content_b64"])
+        try:
+            raw_bytes = base64.b64decode(payload["content_b64"], validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError(f"Invalid base64 encoding in 'content_b64': {exc}") from exc
     elif "content_text" in payload:
         raw_bytes = payload["content_text"].encode("utf-8")
     else:

@@ -47,6 +47,52 @@ class ParameterStatistics:
     max_value: float
 
 
+@dataclass(frozen=True)
+class TubeLogRecord:
+    """Immutable tube/reagent log entry attached to a LabReport."""
+
+    tube_id: str
+    sample_name: str
+    sample_type: Optional[str] = None
+    alt_names: Tuple[str, ...] = ()
+    cycle_number: Optional[str] = None
+    sequence: Optional[str] = None
+    composition_summary: Optional[str] = None
+    box_label: Optional[str] = None
+    box_color: Optional[str] = None
+    freezer_location: Optional[str] = None
+    slot: Optional[str] = None
+    volume_ul: Optional[float] = None
+    volume_unit: str = "uL"
+    concentration_value: Optional[float] = None
+    concentration_unit: Optional[str] = None
+    mw_da: Optional[float] = None
+    ph: Optional[float] = None
+    prep_scale: Optional[str] = None
+    reference_number: Optional[str] = None
+    maker_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    owner_status: Optional[str] = None
+    is_communal: bool = False
+    custom_fields: Tuple[Tuple[str, Any], ...] = ()
+    notes: str = ""
+    timestamp: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+    def __post_init__(self) -> None:
+        if isinstance(self.alt_names, str):
+            alts = tuple(s.strip() for s in self.alt_names.split("|") if s.strip())
+        else:
+            alts = tuple(str(s).strip() for s in (self.alt_names or ()) if str(s).strip())
+        object.__setattr__(self, "alt_names", alts)
+        cf = self.custom_fields
+        if isinstance(cf, dict):
+            object.__setattr__(self, "custom_fields", tuple((str(k), v) for k, v in cf.items()))
+        elif cf is None:
+            object.__setattr__(self, "custom_fields", ())
+        else:
+            object.__setattr__(self, "custom_fields", tuple((str(k), v) for k, v in cf))
+
+
 def _configure_print_setup(
     ws: Any,
     orientation: str = "landscape",
@@ -84,15 +130,48 @@ class LabReport:
         project: str = "General",
         objective: str = "",
         date: Optional[str] = None,
+        owner_id: Optional[str] = None,
+        db_path: Optional[str] = None,
+        config_path: Optional[str] = None,
     ):
         self.title = title
         self.experimenter = experimenter
         self.project = project
         self.objective = objective
         self.date = date or datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.owner_id: Optional[str] = owner_id
+        self.owner_name: Optional[str] = None
+        self.owner_initials: Optional[str] = None
+        self.owner_role: Optional[str] = None
+        self.owner_status: Optional[str] = None
+        self._user_db_path = db_path
+        self._resolve_active_owner(owner_id=owner_id, db_path=db_path, config_path=config_path)
         self.records: List[MeasurementRecord] = []
+        self.tubes: List[TubeLogRecord] = []
         self.conclusions: List[str] = []
         self.metadata: Dict[str, Any] = {}
+
+    def _resolve_active_owner(
+        self,
+        owner_id: Optional[str] = None,
+        db_path: Optional[str] = None,
+        config_path: Optional[str] = None,
+    ) -> None:
+        from .lab_users import get_active_user, get_user
+
+        resolved = None
+        if owner_id:
+            resolved = get_user(owner_id, db_path=db_path)
+        elif self.experimenter == "Researcher" or config_path is not None or db_path is not None:
+            resolved = get_active_user(db_path=db_path, config_path=config_path)
+        if resolved is not None:
+            self.owner_id = resolved.user_id
+            self.owner_name = resolved.full_name
+            self.owner_initials = resolved.initials
+            self.owner_role = resolved.role
+            self.owner_status = resolved.status_label
+            if self.experimenter == "Researcher":
+                self.experimenter = resolved.full_name
 
     def add_record(
         self,
@@ -212,6 +291,105 @@ class LabReport:
         if statement.strip():
             self.conclusions.append(statement.strip())
 
+    def record_tube(
+        self,
+        tube: Any = None,
+        *,
+        tube_id: Optional[str] = None,
+        sample_name: Optional[str] = None,
+        sample_type: Optional[str] = None,
+        alt_names: Any = (),
+        cycle_number: Optional[str] = None,
+        sequence: Optional[str] = None,
+        composition_summary: Optional[str] = None,
+        box_label: Optional[str] = None,
+        box_color: Optional[str] = None,
+        freezer_location: Optional[str] = None,
+        slot: Optional[str] = None,
+        volume_ul: Optional[float] = None,
+        volume_unit: str = "uL",
+        concentration_value: Optional[float] = None,
+        concentration_unit: Optional[str] = None,
+        mw_da: Optional[float] = None,
+        ph: Optional[float] = None,
+        prep_scale: Optional[str] = None,
+        reference_number: Optional[str] = None,
+        custom_fields: Any = (),
+        notes: str = "",
+    ) -> TubeLogRecord:
+        """Attach a TubeRecord, TubeLogRecord, or tube/reagent entry to this report."""
+        if isinstance(tube, TubeLogRecord):
+            self.tubes.append(tube)
+            return tube
+        if tube is not None:
+            from .lab_users import get_user
+            cf_raw = tube.custom_fields_dict() if hasattr(tube, "custom_fields_dict") else getattr(tube, "custom_fields", ())
+            t_owner = getattr(tube, "owner_id", None) or getattr(tube, "owner", None) or self.owner_id
+            t_maker = getattr(tube, "maker_id", None) or self.owner_id or t_owner
+            t_status: Optional[str] = None
+            if t_owner and (self._user_db_path is not None or t_owner == self.owner_id):
+                u_rec = get_user(t_owner, db_path=self._user_db_path) if self._user_db_path else None
+                t_status = u_rec.status_label if u_rec is not None else self.owner_status
+            rec = TubeLogRecord(
+                tube_id=str(getattr(tube, "tube_id", "") or tube_id or f"T-{len(self.tubes) + 1}"),
+                sample_name=str(getattr(tube, "sample_name", "") or sample_name or "Sample"),
+                sample_type=getattr(tube, "sample_type", sample_type),
+                alt_names=getattr(tube, "alt_names", alt_names),
+                cycle_number=getattr(tube, "cycle_number", cycle_number),
+                sequence=getattr(tube, "sequence", sequence),
+                composition_summary=getattr(tube, "composition_summary", composition_summary),
+                box_label=getattr(tube, "box_label", box_label),
+                box_color=getattr(tube, "box_color", box_color),
+                freezer_location=getattr(tube, "freezer_location", freezer_location),
+                slot=getattr(tube, "slot", slot),
+                volume_ul=getattr(tube, "volume_ul", volume_ul),
+                volume_unit=getattr(tube, "volume_unit", volume_unit) or "uL",
+                concentration_value=getattr(tube, "concentration_value", concentration_value),
+                concentration_unit=getattr(tube, "concentration_unit", concentration_unit),
+                mw_da=getattr(tube, "effective_mw_da", getattr(tube, "mw_da", mw_da)),
+                ph=getattr(tube, "ph", ph),
+                prep_scale=getattr(tube, "prep_scale", prep_scale),
+                reference_number=getattr(tube, "reference_number", reference_number),
+                maker_id=t_maker,
+                owner_id=t_owner,
+                owner_status=t_status,
+                is_communal=bool(getattr(tube, "is_communal", False)),
+                custom_fields=cf_raw,
+                notes=str(getattr(tube, "notes", None) or notes or ""),
+            )
+            self.tubes.append(rec)
+            return rec
+
+        rec = TubeLogRecord(
+            tube_id=str(tube_id or f"T-{len(self.tubes) + 1}"),
+            sample_name=str(sample_name or "Sample"),
+            sample_type=sample_type,
+            alt_names=alt_names,
+            cycle_number=cycle_number,
+            sequence=sequence,
+            composition_summary=composition_summary,
+            box_label=box_label,
+            box_color=box_color,
+            freezer_location=freezer_location,
+            slot=slot,
+            volume_ul=volume_ul,
+            volume_unit=volume_unit,
+            concentration_value=concentration_value,
+            concentration_unit=concentration_unit,
+            mw_da=mw_da,
+            ph=ph,
+            prep_scale=prep_scale,
+            reference_number=reference_number,
+            maker_id=self.owner_id,
+            owner_id=self.owner_id,
+            owner_status=self.owner_status,
+            is_communal=bool((sample_type or "").lower() in ("buffer", "loading buffer", "reagent", "media")),
+            custom_fields=custom_fields,
+            notes=notes,
+        )
+        self.tubes.append(rec)
+        return rec
+
     def calculate_statistics(
         self,
         sample_id: Optional[str] = None,
@@ -257,10 +435,15 @@ class LabReport:
 
     def to_markdown(self, filepath: Optional[str] = None) -> str:
         """Generate a complete, publication-grade Markdown laboratory report."""
+        owner_meta_suffix = ""
+        if self.owner_id:
+            parts = [p for p in (self.owner_initials, self.owner_role, self.owner_status) if p]
+            if parts:
+                owner_meta_suffix = f" ({', '.join(parts)})"
         lines = [
             f"# 🧪 {self.title}",
             "",
-            f"**Researcher:** {self.experimenter}  |  **Project:** {self.project}  |  **Date:** {self.date}",
+            f"**Researcher:** {self.experimenter}{owner_meta_suffix}  |  **Project:** {self.project}  |  **Date:** {self.date}",
         ]
         if self.objective:
             lines.extend([
@@ -297,6 +480,31 @@ class LabReport:
             for s in reps:
                 lines.append(
                     f"| `{s.sample_id}` | {s.parameter} | {s.count} | **{s.mean:g} ± {s.std_dev:g}** {s.unit} | {s.cv_percent:.1f}% | [{s.min_value:g}, {s.max_value:g}] |"
+                )
+
+        if self.tubes:
+            lines.extend([
+                "",
+                "## 🧊 Logged Tubes & Reagents",
+                "| Tube ID | Sample Name | Type | Cycle | Freezer / Box / Slot | Owner / Maker | Communal | Volume | Concentration | Composition | Custom Fields |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :---: | :--- | :--- | :--- | :--- |",
+            ])
+            for t in self.tubes:
+                loc = " / ".join(p for p in (t.freezer_location, t.box_label, t.slot) if p) or "-"
+                vol_s = f"{t.volume_ul:g} {t.volume_unit}" if t.volume_ul is not None else "-"
+                conc_s = (
+                    f"{t.concentration_value:g} {t.concentration_unit or ''}".strip()
+                    if t.concentration_value is not None
+                    else "-"
+                )
+                cf_s = ", ".join(f"{k}={v}" for k, v in t.custom_fields) or "-"
+                own_s = t.owner_id or t.maker_id or "-"
+                if t.owner_status:
+                    own_s = f"{own_s} [{t.owner_status}]"
+                comm_s = "Yes" if t.is_communal else "No"
+                lines.append(
+                    f"| `{t.tube_id}` | {t.sample_name} | {t.sample_type or '-'} | {t.cycle_number or '-'} | "
+                    f"{loc} | {own_s} | {comm_s} | {vol_s} | {conc_s} | {t.composition_summary or '-'} | {cf_s} |"
                 )
 
         if self.conclusions:
@@ -367,6 +575,41 @@ class LabReport:
                     <tr><th>Sample ID</th><th>Parameter</th><th>N</th><th>Mean ± SD</th><th>%CV</th><th>Range [Min, Max]</th></tr>
                 </thead>
                 <tbody>{''.join(rep_rows)}</tbody>
+            </table>
+            """
+
+        tubes_html = ""
+        if self.tubes:
+            t_rows = []
+            for t in self.tubes:
+                loc = " / ".join(p for p in (t.freezer_location, t.box_label, t.slot) if p) or "-"
+                vol_s = f"{t.volume_ul:g} {t.volume_unit}" if t.volume_ul is not None else "-"
+                conc_s = (
+                    f"{t.concentration_value:g} {t.concentration_unit or ''}".strip()
+                    if t.concentration_value is not None
+                    else "-"
+                )
+                cf_s = ", ".join(f"{k}={v}" for k, v in t.custom_fields) or "-"
+                t_rows.append(
+                    f"<tr>"
+                    f"<td><code>{esc(t.tube_id)}</code></td>"
+                    f"<td>{esc(t.sample_name)}</td>"
+                    f"<td>{esc(t.sample_type or '-')}</td>"
+                    f"<td>{esc(t.cycle_number or '-')}</td>"
+                    f"<td>{esc(loc)}</td>"
+                    f"<td>{esc(vol_s)}</td>"
+                    f"<td>{esc(conc_s)}</td>"
+                    f"<td>{esc(t.composition_summary or '-')}</td>"
+                    f"<td>{esc(cf_s)}</td>"
+                    f"</tr>"
+                )
+            tubes_html = f"""
+            <h2 style="font-size: 16px; color: #1E293B; margin-top: 24px;">🧊 Logged Tubes & Reagents</h2>
+            <table>
+                <thead>
+                    <tr><th>Tube ID</th><th>Sample Name</th><th>Type</th><th>Cycle</th><th>Location</th><th>Volume</th><th>Concentration</th><th>Composition</th><th>Custom Fields</th></tr>
+                </thead>
+                <tbody>{''.join(t_rows)}</tbody>
             </table>
             """
 
@@ -483,7 +726,7 @@ class LabReport:
     <h1>🔬 {esc(self.title)}</h1>
     <div class="meta-grid">
       <div class="meta-item"><strong>Date:</strong> {esc(self.date)}</div>
-      <div class="meta-item"><strong>Experimenter:</strong> {esc(self.experimenter)}</div>
+      <div class="meta-item"><strong>Experimenter:</strong> {esc(self.experimenter)}{f" ({esc(self.owner_status)})" if self.owner_status else ""}</div>
       <div class="meta-item"><strong>Project:</strong> {esc(self.project)}</div>
     </div>
     {f"<p style='color: #475569; font-size: 14px; margin: 8px 0 0 0;'><strong>Objective:</strong> {esc(self.objective)}</p>" if self.objective else ""}
@@ -502,6 +745,7 @@ class LabReport:
   </table>
 
   {reps_html}
+  {tubes_html}
   {conclusions_html}
 </div>
 </body>
@@ -691,6 +935,70 @@ class LabReport:
                     max_len = max(max_len, len(val))
             ws.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 50)
 
+        # 5. Tube & Reagent Inventory Sheet
+        if self.tubes:
+            ws_tubes = wb.create_sheet(title="Tube_Inventory")
+            ws_tubes.views.sheetView[0].showGridLines = True
+            _configure_print_setup(ws_tubes, orientation="landscape", fit_to_width=1, fit_to_height=0)
+            ws_tubes["A1"] = f"🧊 {self.title} — Tube & Reagent Inventory"
+            ws_tubes["A1"].font = title_font
+            t_headers = [
+                "Tube ID", "Sample Name", "Alt Names", "Type", "Cycle #",
+                "Freezer", "Box Label", "Box Color", "Slot", "Owner / Maker", "Owner Status", "Communal?", "Volume (uL)",
+                "Vol Unit", "Conc", "Conc Unit", "MW (Da)", "pH",
+                "Prep Scale", "Ref #", "Composition", "Sequence", "Custom Fields", "Notes",
+            ]
+            for c_idx, h in enumerate(t_headers, 1):
+                c = ws_tubes.cell(row=3, column=c_idx, value=h)
+                c.fill = navy_header
+                c.font = white_bold
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            for r_idx, t in enumerate(self.tubes, 4):
+                cf_str = json.dumps({k: v for k, v in t.custom_fields}) if t.custom_fields else ""
+                row_vals = [
+                    t.tube_id,
+                    t.sample_name,
+                    " | ".join(t.alt_names),
+                    t.sample_type or "",
+                    t.cycle_number or "",
+                    t.freezer_location or "",
+                    t.box_label or "",
+                    t.box_color or "",
+                    t.slot or "",
+                    t.owner_id or t.maker_id or "",
+                    t.owner_status or "",
+                    "Yes" if t.is_communal else "No",
+                    t.volume_ul,
+                    t.volume_unit,
+                    t.concentration_value,
+                    t.concentration_unit or "",
+                    t.mw_da,
+                    t.ph,
+                    t.prep_scale or "",
+                    t.reference_number or "",
+                    t.composition_summary or "",
+                    t.sequence or "",
+                    cf_str,
+                    t.notes or "",
+                ]
+                for c_idx, val in enumerate(row_vals, 1):
+                    cell = ws_tubes.cell(row=r_idx, column=c_idx)
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        cell.value = val
+                    else:
+                        cell.value = "" if val is None else str(val)
+                        if cell.value:
+                            cell.data_type = "s"
+                    cell.font = regular_font
+                    cell.border = thin_border
+            for col in ws_tubes.columns:
+                max_len = 0
+                col_letter = get_column_letter(col[0].column)
+                for cell in col:
+                    val = str(cell.value or "")
+                    max_len = max(max_len, len(val))
+                ws_tubes.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 45)
+
     def to_csv(self, filepath: str) -> str:
         """Export raw measurement records to CSV."""
         dir_name = os.path.dirname(os.path.abspath(filepath))
@@ -718,10 +1026,18 @@ class LabReport:
         data = {
             "title": self.title,
             "experimenter": self.experimenter,
+            "owner": {
+                "owner_id": self.owner_id,
+                "owner_name": self.owner_name,
+                "owner_initials": self.owner_initials,
+                "owner_role": self.owner_role,
+                "owner_status": self.owner_status,
+            },
             "project": self.project,
             "date": self.date,
             "objective": self.objective,
             "records": [asdict(r) for r in self.records],
+            "tubes": [asdict(t) for t in self.tubes],
             "statistics": [asdict(s) for s in self.calculate_statistics()],
             "conclusions": self.conclusions,
         }
@@ -774,6 +1090,31 @@ class LabReport:
                 status=r.get("status", "PASS"),
                 timestamp=r.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
                 notes=r.get("notes", ""),
+            ))
+        for t in data.get("tubes", []):
+            rep.tubes.append(TubeLogRecord(
+                tube_id=t.get("tube_id", f"T-{len(rep.tubes) + 1}"),
+                sample_name=t.get("sample_name", "Sample"),
+                sample_type=t.get("sample_type"),
+                alt_names=tuple(t.get("alt_names") or ()),
+                cycle_number=t.get("cycle_number"),
+                sequence=t.get("sequence"),
+                composition_summary=t.get("composition_summary"),
+                box_label=t.get("box_label"),
+                box_color=t.get("box_color"),
+                freezer_location=t.get("freezer_location"),
+                slot=t.get("slot"),
+                volume_ul=t.get("volume_ul"),
+                volume_unit=t.get("volume_unit", "uL"),
+                concentration_value=t.get("concentration_value"),
+                concentration_unit=t.get("concentration_unit"),
+                mw_da=t.get("mw_da"),
+                ph=t.get("ph"),
+                prep_scale=t.get("prep_scale"),
+                reference_number=t.get("reference_number"),
+                custom_fields=tuple((k, v) for k, v in (t.get("custom_fields") or ())),
+                notes=t.get("notes", ""),
+                timestamp=t.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             ))
         rep.conclusions = list(data.get("conclusions", []))
         return rep

@@ -144,10 +144,12 @@ class UserSession:
             return False
         try:
             exp = datetime.fromisoformat(self.expires_at)
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
             now = datetime.now(timezone.utc)
             return now > exp
         except Exception:
-            return False
+            return True
 
     def has_permission(self, permission: str) -> bool:
         """
@@ -195,10 +197,10 @@ class AuthService:
             "Set BIOLABCALC_ENV=production to disable."
         )
         defaults = [
-            ("USR-PI-001", "pi_admin", "Prof. Principal Investigator", ROLE_PI_ADMIN, "token-pi-admin"),
-            ("USR-RES-001", "active_researcher", "Dr. Lead Postdoc", ROLE_ACTIVE_RESEARCHER, "token-active-researcher"),
-            ("USR-STU-001", "rotation_student", "Alex Student", ROLE_ROTATION_STUDENT, "token-rotation-student"),
-            ("USR-ALU-001", "alumni_readonly", "Dr. Former LabMember", ROLE_ALUMNI_READONLY, "token-alumni-readonly"),
+            ("USR-PI-001", "pi_admin", "Principal Investigator", ROLE_PI_ADMIN, "token-pi-admin"),
+            ("USR-RES-001", "active_researcher", "Active Researcher", ROLE_ACTIVE_RESEARCHER, "token-active-researcher"),
+            ("USR-STU-001", "rotation_student", "Rotation Student", ROLE_ROTATION_STUDENT, "token-rotation-student"),
+            ("USR-ALU-001", "alumni_readonly", "Alumni Researcher", ROLE_ALUMNI_READONLY, "token-alumni-readonly"),
         ]
         now_iso = datetime.now(timezone.utc).isoformat()
         for uid, uname, dname, role, token in defaults:
@@ -361,3 +363,23 @@ def get_auth_service() -> AuthService:
     Return Type: AuthService
     """
     return _global_auth_service
+
+
+def require_http_permission(permission: str) -> Callable:
+    """Enforce RBAC permission when UserSession is attached or BIOLABCALC_STRICT_AUTH=1."""
+    checker = _global_auth_service.require_permission(permission)
+
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            if (
+                kwargs.get("current_user") is not None
+                or any(isinstance(a, UserSession) for a in args)
+                or os.environ.get("BIOLABCALC_STRICT_AUTH") == "1"
+            ):
+                return checker(func)(*args, **kwargs)
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator

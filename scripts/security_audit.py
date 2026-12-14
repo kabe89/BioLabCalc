@@ -11,12 +11,14 @@ Audits tracked files and Git configuration to ensure:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Set, Tuple
 
 # Ensure stdout and stderr handle arbitrary encodings without crashing on Windows cp1252
 if hasattr(sys.stdout, "reconfigure"):
@@ -59,6 +61,111 @@ SECRET_PATTERNS = [
     (r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b", "AWS Access Key ID"),
     (r"(?:api[_-]?key|auth[_-]?token|secret[_-]?key)\s*[:=]\s*['\"][A-Za-z0-9_\-\.]{24,}['\"]", "Hardcoded API/Auth Token"),
 ]
+
+# SHA-256 digests of scrubbed private/aptamer sequences that must never appear in repo/tests
+FORBIDDEN_SEQUENCE_SHA256: Set[str] = {
+    "fc5480ec6c9f248fb01177969a59cbbda994ba758415ab3aa33222efce4fdad4",
+}
+
+# Encoded patterns to keep literal identifiers out of security_audit.py itself
+DISALLOWED_IDENTIFIER_HEX: Tuple[Tuple[str, str], ...] = (
+    ("6b796c65206c696e696e676572", "Personal full name PII"),
+    ("6b796c655f6c696e696e676572", "Personal user_id PII"),
+    ("6b796c656c696e6c6162", "Personal email handle PII"),
+    ("6162397372", "Scrubbed aptamer identifier"),
+    ("616239732d72", "Scrubbed aptamer family identifier"),
+    ("727232342d673134", "Private sequence DB identifier"),
+)
+
+
+def _load_private_registry_signatures() -> Tuple[Set[str], Set[str]]:
+    """Load private sequence names & sequence hashes from local git-ignored registry DBs if present."""
+    names: Set[str] = set()
+    seq_hashes: Set[str] = set(FORBIDDEN_SEQUENCE_SHA256)
+    candidates = [
+        REPO_ROOT / ".biolabcalc_data" / "lab_registry.sqlite3",
+        REPO_ROOT.parent / "biolabcalc_repository_local" / ".biolabcalc_data" / "lab_registry.sqlite3",
+    ]
+    env_db = os.environ.get("BIOLABCALC_REGISTRY_DB", "").strip()
+    if env_db and "\n" not in env_db and len(env_db) < 255:
+        candidates.insert(0, Path(env_db))
+
+    seen_paths: Set[str] = set()
+    for cand in candidates:
+        cand_str = str(cand)
+        if not cand_str or "\n" in cand_str or len(cand_str) >= 255:
+            continue
+        try:
+            if not cand.is_file():
+                continue
+            resolved = str(cand.resolve())
+        except OSError:
+            continue
+        if resolved in seen_paths:
+            continue
+        seen_paths.add(resolved)
+        uri = f"file:{resolved.replace(os.sep, '/')}?mode=ro"
+        conn = None
+        try:
+            conn = sqlite3.connect(uri, uri=True)
+            rows = conn.execute("SELECT name, sequence FROM sequences").fetchall()
+            for r_name, r_seq in rows:
+                if r_name and len(str(r_name).strip()) >= 5:
+                    names.add(str(r_name).strip().lower())
+                if r_seq and len(str(r_seq).strip()) >= 12:
+                    clean_s = re.sub(r"[^A-Za-z]", "", str(r_seq)).upper()
+                    if len(clean_s) >= 12:
+                        seq_hashes.add(hashlib.sha256(clean_s.encode("utf-8")).hexdigest())
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+    return names, seq_hashes
+
+
+def _check_content_for_sequence_and_pii_leaks(
+    rel_path: str,
+    content: str,
+    private_names: Set[str],
+    forbidden_seq_hashes: Set[str],
+) -> List[str]:
+    """Check file content for scrubbed aptamer/sequence hashes, private DB entries, and PII."""
+    errors: List[str] = []
+    lower_content = content.lower()
+
+    if rel_path.replace("\\", "/") != "scripts/security_audit.py":
+        for hex_tok, desc in DISALLOWED_IDENTIFIER_HEX:
+            tok = bytes.fromhex(hex_tok).decode("utf-8")
+            if tok in lower_content:
+                idx = lower_content.index(tok)
+                line_no = content[:idx].count("\n") + 1
+                errors.append(f"{rel_path}:{line_no}: {desc} detected (redacted)")
+
+    for pname in sorted(private_names):
+        if pname in lower_content:
+            idx = lower_content.index(pname)
+            line_no = content[:idx].count("\n") + 1
+            errors.append(f"{rel_path}:{line_no}: Private registry sequence name detected (redacted)")
+
+    # Check biological sequence runs (including quoted concatenations) against SHA-256 blocklist
+    collapsed = re.sub(r"['\"\s\+\(\)]", "", content)
+    for m in re.finditer(r"[ACGTUacgtu]{16,}", collapsed):
+        run_up = m.group(0).upper()
+        digest = hashlib.sha256(run_up.encode("utf-8")).hexdigest()
+        if digest in forbidden_seq_hashes:
+            errors.append(f"{rel_path}: Scrubbed/private sequence hash match detected ({digest[:12]})")
+            break
+        # Also check substrings of exact length >= 24 if concatenated with flanking letters
+        if len(run_up) >= 24:
+            for m_raw in re.finditer(r"[ACGTUacgtu]{16,}", content):
+                d_raw = hashlib.sha256(m_raw.group(0).upper().encode("utf-8")).hexdigest()
+                if d_raw in forbidden_seq_hashes:
+                    line_no = content[: m_raw.start()].count("\n") + 1
+                    errors.append(f"{rel_path}:{line_no}: Scrubbed/private sequence detected ({d_raw[:12]})")
+                    break
+
+    return errors
 
 
 DEFAULT_NOREPLY_EMAIL = "68080930+kabe89@users.noreply.github.com"
@@ -170,6 +277,8 @@ def check_tracked_files() -> List[str]:
     # Match Windows user profiles: C:\Users\<name> or C:/Users/<name>
     user_path_regex = re.compile(r"[A-Za-z]:[\\/][Uu]sers[\\/]([A-Za-z0-9_.-]+)", re.IGNORECASE)
 
+    private_names, forbidden_seq_hashes = _load_private_registry_signatures()
+
     for rel_path in tracked_files:
         full_path = REPO_ROOT / rel_path
         if not full_path.is_file():
@@ -202,6 +311,33 @@ def check_tracked_files() -> List[str]:
             for match in re.finditer(pattern, content, re.IGNORECASE):
                 line_no = content[: match.start()].count("\n") + 1
                 errors.append(f"{rel_path}:{line_no}: {desc} detected (value redacted for security)")
+
+        # 4. Check for scrubbed/private sequences & personal identifiers
+        errors.extend(
+            _check_content_for_sequence_and_pii_leaks(
+                rel_path, content, private_names, forbidden_seq_hashes
+            )
+        )
+
+    # 5. Always scan all files under tests/ (including untracked tests) for sequence/PII leaks
+    tests_dir = REPO_ROOT / "tests"
+    if tests_dir.is_dir():
+        tracked_set = {f.replace("\\", "/") for f in tracked_files}
+        for test_file in sorted(tests_dir.rglob("*.py")):
+            if not test_file.is_file():
+                continue
+            rel_t = str(test_file.relative_to(REPO_ROOT)).replace("\\", "/")
+            if rel_t in tracked_set:
+                continue
+            try:
+                t_content = test_file.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            errors.extend(
+                _check_content_for_sequence_and_pii_leaks(
+                    rel_t, t_content, private_names, forbidden_seq_hashes
+                )
+            )
 
     return errors
 

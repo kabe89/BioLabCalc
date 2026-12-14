@@ -304,17 +304,19 @@ def calculate_dimer_dg(
             ds_corr = ds + 0.368 * (k - 1) * math.log(monovalent)
             dg = dh - (t_kelvin * ds_corr / 1000.0) + 0.2
 
-            involves_3p = (l1 - 1 in b) or any((i - offset) == l2 - 1 for i in b)
+            involves_3p = (l1 - 1 in b) or any((i - offset) == 0 for i in b)
 
             if dg < best_dg:
                 best_dg = dg
-                top_str = "5' " + s1 + " 3'"
+                left_shift = max(0, -offset)
+                top_pad = " " * left_shift
+                bot_pad = " " * max(0, offset)
+                top_str = "5' " + top_pad + s1 + " 3'"
                 pipe_chars = [" "] * len(s1)
                 for i_pos in b:
                     pipe_chars[i_pos] = "|"
-                mid_str = "   " + "".join(pipe_chars)
-                pad_s1 = max(0, offset)
-                bot_str = "3' " + (" " * pad_s1) + s2_rev + " 5'"
+                mid_str = "   " + top_pad + "".join(pipe_chars)
+                bot_str = "3' " + bot_pad + s2_rev + " 5'"
                 best_align = f"{top_str}\n{mid_str}\n{bot_str}"
 
             if involves_3p and (dg < three_prime_dg or three_prime_dg == 0.0):

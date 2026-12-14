@@ -10,6 +10,7 @@ from .molecular_weight import calculate_dna_mw, calculate_protein_mw, calculate_
 from .protein import calculate_extinction_coefficient
 from .seq_utils import clean_sequence
 from .spectroscopy import calculate_nucleic_acid_e260
+from .tube_inventory import _csv_safe_cell
 
 
 def _detect_delimiter(filepath: str, sample_text: str) -> str:
@@ -121,7 +122,7 @@ def process_batch_csv(
 
         if not raw_seq:
             padded_row = list(row) + ["", "", 0, 0.0, 0.0, 0, "EMPTY_SEQUENCE"]
-            out_rows.append(padded_row)
+            out_rows.append([_csv_safe_cell(cell) if isinstance(cell, str) else cell for cell in padded_row])
             continue
 
         try:
@@ -156,7 +157,7 @@ def process_batch_csv(
             error_count += 1
             padded_row = list(row) + [raw_seq, "UNKNOWN", len(raw_seq), 0.0, 0.0, 0, f"ERROR: {e}"]
 
-        out_rows.append(padded_row)
+        out_rows.append([_csv_safe_cell(cell) if isinstance(cell, str) else cell for cell in padded_row])
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     with open(output_path, "w", newline="", encoding="utf-8") as f:

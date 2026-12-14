@@ -179,16 +179,16 @@ class TestElnSchema(unittest.TestCase):
         self.assertGreaterEqual(len(users), 4)
 
         emails = {u.email: u for u in users}
-        self.assertIn("eleanor.vance@biolabcalc.org", emails)
-        self.assertIn("julian.hayes@biolabcalc.org", emails)
-        self.assertIn("maya.patel@biolabcalc.org", emails)
-        self.assertIn("arthur.pendelton@alumni.biolabcalc.org", emails)
+        self.assertIn("pi.admin@biolabcalc.org", emails)
+        self.assertIn("researcher.01@biolabcalc.org", emails)
+        self.assertIn("student.01@biolabcalc.org", emails)
+        self.assertIn("alumni.01@alumni.biolabcalc.org", emails)
 
-        pi = emails["eleanor.vance@biolabcalc.org"]
+        pi = emails["pi.admin@biolabcalc.org"]
         self.assertEqual(pi.role, "principal_investigator")
         self.assertTrue(pi.is_active)
 
-        alumni = emails["arthur.pendelton@alumni.biolabcalc.org"]
+        alumni = emails["alumni.01@alumni.biolabcalc.org"]
         self.assertEqual(alumni.role, "alumni")
         self.assertFalse(alumni.is_active)
 

@@ -152,8 +152,9 @@ def _jacobi_eigenvalue_decomposition(
     D = [row[:] for row in A]
     # Initialize V as identity matrix
     V = [[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+    budget = max(max_iter, 10 * n * n)
 
-    for _ in range(max_iter):
+    for _ in range(budget):
         # Find maximum off-diagonal element
         max_val = 0.0
         p, q = 0, 1
@@ -347,6 +348,8 @@ def trace_allosteric_paths(
     sink_resid: int,
     cutoff_angstroms: float = 7.0,
     k_paths: int = 5,
+    source_chain: Optional[str] = None,
+    sink_chain: Optional[str] = None,
 ) -> AllostericNetworkResult:
     """
     Deterministic Allosteric Pathway Tracer.
@@ -361,10 +364,17 @@ def trace_allosteric_paths(
     if not nodes:
         raise ValueError("No valid C-alpha (CA) atoms found in provided PDB input.")
 
-    resid_list = [n.resid for n in nodes]
-    if source_resid not in resid_list:
+    src_idx = next(
+        (idx for idx, n in enumerate(nodes) if n.resid == source_resid and (source_chain is None or n.chain == source_chain)),
+        None,
+    )
+    sink_idx = next(
+        (idx for idx, n in enumerate(nodes) if n.resid == sink_resid and (sink_chain is None or n.chain == sink_chain)),
+        None,
+    )
+    if src_idx is None:
         raise ValueError(f"Source residue ID {source_resid} not found in PDB structure.")
-    if sink_resid not in resid_list:
+    if sink_idx is None:
         raise ValueError(f"Sink residue ID {sink_resid} not found in PDB structure.")
 
     N = len(nodes)
@@ -390,9 +400,9 @@ def trace_allosteric_paths(
     # Compute pseudo-inverse via Jacobi decomposition
     K_pinv = _compute_gnm_pseudo_inverse(K)
 
-    # Compute Cross-Correlations C_ij and edge weights
-    # C_ij = K_pinv[i][j] / sqrt(K_pinv[i][i] * K_pinv[j][j])
-    adj: Dict[int, Dict[int, float]] = {n.resid: {} for n in nodes}
+    # Compute Cross-Correlations C_ij and edge weights keyed by unique node index 0..N-1 (avoids multi-chain resid collisions)
+    node_indices = list(range(N))
+    adj: Dict[int, Dict[int, float]] = {idx: {} for idx in node_indices}
 
     for (i, j) in contact_pairs:
         diag_i = K_pinv[i][i]
@@ -400,17 +410,12 @@ def trace_allosteric_paths(
         denom = math.sqrt(max(diag_i * diag_j, 1e-12))
         c_ij = abs(K_pinv[i][j]) / denom
         c_ij = min(1.0, max(c_ij, 1e-12))
-        # Edge weight: higher correlation = shorter transfer distance
         weight = -math.log(c_ij)
 
-        u = nodes[i].resid
-        v = nodes[j].resid
-        adj[u][v] = weight
-        adj[v][u] = weight
+        adj[i][j] = weight
+        adj[j][i] = weight
 
     # Perturbation Response Scanning (PRS)
-    # Effector profile: sum of responses when node i is perturbed
-    # Sensor profile: sum of responses of node j when others are perturbed
     prs_effectors_raw: List[Tuple[float, int]] = []
     prs_sensors_raw: List[Tuple[float, int]] = []
     updated_nodes: List[ResidueNode] = []
@@ -439,31 +444,30 @@ def trace_allosteric_paths(
     top_effectors = tuple(r for _, r in prs_effectors_raw[: max(3, N // 5)])
     top_sensors = tuple(r for _, r in prs_sensors_raw[: max(3, N // 5)])
 
-    # Extract top-K shortest loopless paths
-    yen_paths = _yen_k_shortest_paths(resid_list, adj, source_resid, sink_resid, k_paths=k_paths)
+    # Extract top-K shortest loopless paths over unique node indices
+    yen_paths = _yen_k_shortest_paths(node_indices, adj, src_idx, sink_idx, k_paths=k_paths)
 
     allost_paths: List[AllostericPath] = []
     residue_frequencies: Dict[int, int] = {}
 
-    for path, cost in yen_paths:
-        # Intermediate residues
-        intermediates = path[1:-1]
+    for idx_path, cost in yen_paths:
+        res_path = [nodes[idx].resid for idx in idx_path]
+        intermediates = res_path[1:-1]
         for r in intermediates:
             residue_frequencies[r] = residue_frequencies.get(r, 0) + 1
 
-        # Bottleneck: intermediate residue with highest transfer cost on this path
-        bottleneck = path[0]
+        bottleneck = res_path[0]
         max_edge = 0.0
-        for u, v in zip(path[:-1], path[1:]):
-            edge_w = adj.get(u, {}).get(v, 0.0)
+        for u_idx, v_idx in zip(idx_path[:-1], idx_path[1:]):
+            edge_w = adj.get(u_idx, {}).get(v_idx, 0.0)
             if edge_w > max_edge:
                 max_edge = edge_w
-                bottleneck = v if v != sink_resid else u
+                bottleneck = nodes[v_idx].resid if v_idx != sink_idx else nodes[u_idx].resid
 
         allost_paths.append(AllostericPath(
             source_resid=source_resid,
             sink_resid=sink_resid,
-            path_residues=tuple(path),
+            path_residues=tuple(res_path),
             total_cost=round(cost, 3),
             bottleneck_residue=bottleneck,
         ))

@@ -11,7 +11,6 @@ Enforces:
 7. Thin requirements*.txt wrappers pointing to pyproject.toml.
 8. Valid published GitHub Actions action tags.
 9. No RAM-only ELN services in src/biolabcalc/eln/services/.
-10. Dockerfile and .bat launcher sanity.
 """
 
 from __future__ import annotations

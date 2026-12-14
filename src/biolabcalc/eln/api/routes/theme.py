@@ -7,35 +7,14 @@ to BIOLABCALC_HOME/theme.json for the ELN web frontend.
 
 from __future__ import annotations
 
-import functools
-import os
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 
 from ....theme import BUILTIN_THEMES, get_theme, list_themes, load_active_theme, save_active_theme
-from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service, require_http_permission as _require_http_permission
 from ..router import Router
 
 router = Router(prefix="/api/theme")
 auth_service = get_auth_service()
-
-
-def _require_http_permission(permission: str) -> Callable:
-    checker = auth_service.require_permission(permission)
-
-    def decorator(func: Callable) -> Callable:
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            if (
-                kwargs.get("current_user") is not None
-                or any(isinstance(a, UserSession) for a in args)
-                or os.environ.get("BIOLABCALC_STRICT_AUTH") == "1"
-            ):
-                return checker(func)(*args, **kwargs)
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    return decorator
 
 
 @router.get("")

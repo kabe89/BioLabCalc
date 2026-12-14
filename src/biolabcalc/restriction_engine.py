@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from .cloning import ENZYME_DATABASE, RestrictionEnzyme, get_restriction_enzyme, plan_restriction_digest
 from .gels import simulate_gel
 from .molecular_weight import calculate_dna_mw
-from .seq_utils import clean_sequence
+from .seq_utils import FrozenDict, clean_sequence
 
 
 # IUPAC Degenerate Motif-to-Regex Map
@@ -178,9 +178,17 @@ class RestrictionDigestPrediction:
     cut_sites: Tuple[RestrictionCutSite, ...]
     fragments: Tuple[DigestedFragment, ...]
     fragment_count: int
-    uncut_conformations: Dict[str, int] = field(default_factory=dict)
+    uncut_conformations: Dict[str, int] = field(default_factory=FrozenDict)
     gel_bands: Tuple[Dict[str, Any], ...] = ()
     pipetting_plan: Optional[Any] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.uncut_conformations, FrozenDict):
+            object.__setattr__(
+                self,
+                "uncut_conformations",
+                FrozenDict(self.uncut_conformations or {}),
+            )
 
     @property
     def count(self) -> int:

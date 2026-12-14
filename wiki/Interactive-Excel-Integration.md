@@ -351,3 +351,14 @@ blc.export_analysis_to_excel(
 ```
 
 Each analytical domain is written to its own worksheet (`IVT_Results`, `PCR_Results`, `Protein_Results`, `Designed_Primers`) with styled Navy-and-White table headers, borders, and automatic column widths.
+
+---
+
+## 5. Freezer Box Logging Sheets & Bidirectional Database Sync
+
+Beyond computational templates, `excel_extension.py` generates color-coded physical storage sheets (`generate_box_logging_sheet`, `generate_mass_box_logging_sheets`, `generate_general_reagents_sheet`, `export_tube_inventory_to_excel`) supporting:
+* **Boxes, Half-Boxes & Trays**: `8x8`, `9x9`, `10x10`, `5x9`/`5x10` half-boxes, and `24-well` (`4x6`), `48-well` (`6x8`), `96-well` (`8x12`), `384-well` (`16x24`) trays with visual 2D `Box_Grid_Map` tabs and Okabe-Ito accessibility palettes (`colorblind_safe=True`).
+* **Formula Safety & Rich Metadata**: Live Excel formulas compute effective MW, total amount (`ng`/`µg`/`mg`), `1X` working volumes, and loading-dye per `10 µL` sample, while spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`) is neutralized on CSV/Excel text export.
+* **Editing Excel to Update the Database**:
+  - **ELN Web UI / REST**: Click **Sync Excel (.xlsx) -> DB** in the Freezer Grid or call `POST /api/inventory/import/excel` with base64 workbook bytes. Updated volumes, concentrations, buffer compositions (`buffer_or_solvent`, `ph`, `ph_temp_c`), sequences, lot numbers, and new rows are upserted into SQLite (`inventory_tube` / `inventory_box`), and sequence constructs are auto-registered.
+  - **CLI**: Run `biolabcalc tube sync-excel -i box_updated.xlsx --sync-eln` (or `biolabcalc tube import-excel`) to create a rollback snapshot and upsert updated rows into JSON inventory, offline `LabResourceRegistry` (`ProteinEntry` / `SequenceEntry`), and ELN SQLite storage.

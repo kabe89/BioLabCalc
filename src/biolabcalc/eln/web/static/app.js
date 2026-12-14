@@ -142,8 +142,9 @@ export class AppController {
         this.apiClient.listTimers().catch(() => null)
       ]);
 
-      if (themeResp && themeResp.theme) {
-        this._applyTheme(themeResp.theme, themeResp.accent_hex || this.state.accent);
+      const activeTheme = (themeResp && (themeResp.active_theme || themeResp.theme)) || null;
+      if (activeTheme) {
+        this._applyTheme(activeTheme, activeTheme.accent_hex || themeResp.accent_hex || this.state.accent);
       }
 
       const campaigns = Array.isArray(campaignsResp)
@@ -547,30 +548,47 @@ export class AppController {
 
     // ARRIVE 2.0 Export Buttons
     const exportArriveMdBtn = document.getElementById('btn-export-arrive-md');
+    const resolveArriveExpId = () => this.state.activeInVivoExperimentId || document.getElementById('in-vivo-experiment-id')?.value || 'EXP-INVIVO-2026-001';
+    const downloadBlob = (content, filename, mimeType) => {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
     if (exportArriveMdBtn) {
       exportArriveMdBtn.addEventListener('click', async () => {
         try {
-          const res = await this.apiFetch('/api/v1/in-vivo/experiments/EXP-INVIVO-2026-001/arrive?format=markdown');
-          if (res?.report) {
-            const blob = new Blob([res.report], { type: 'text/markdown;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'ARRIVE_2_0_Report.md';
-            a.click();
-            URL.revokeObjectURL(url);
+          const expId = encodeURIComponent(resolveArriveExpId());
+          const res = await this.apiFetch(`/api/v1/in-vivo/experiments/${expId}/arrive?format=markdown`);
+          if (res?.status === 'success' && res?.report) {
+            downloadBlob(res.report, 'ARRIVE_2_0_Report.md', 'text/markdown;charset=utf-8');
+            this.showToast('📋 Exported ARRIVE 2.0 Compliance Report (Markdown).');
+            return;
           }
-        } catch {
-          // fallback
+          this.showToast(res?.message || 'Unable to export ARRIVE Markdown report.');
+        } catch (err) {
+          this.showToast(err?.message || 'Unable to export ARRIVE Markdown report.');
         }
-        this.showToast('📋 Exported ARRIVE 2.0 Compliance Report (Markdown).');
       });
     }
     const exportArriveHtmlBtn = document.getElementById('btn-export-arrive-html');
     if (exportArriveHtmlBtn) {
-      exportArriveHtmlBtn.addEventListener('click', () => {
-        window.open('/api/v1/in-vivo/experiments/EXP-INVIVO-2026-001/arrive?format=html', '_blank');
-        this.showToast('📋 Rendered ARRIVE 2.0 Compliance HTML Report.');
+      exportArriveHtmlBtn.addEventListener('click', async () => {
+        try {
+          const expId = encodeURIComponent(resolveArriveExpId());
+          const res = await this.apiFetch(`/api/v1/in-vivo/experiments/${expId}/arrive?format=html`);
+          if (res?.status === 'success' && res?.report) {
+            downloadBlob(res.report, 'ARRIVE_2_0_Report.html', 'text/html;charset=utf-8');
+            this.showToast('📋 Exported ARRIVE 2.0 Compliance HTML Report.');
+            return;
+          }
+          this.showToast(res?.message || 'Unable to export ARRIVE HTML report.');
+        } catch (err) {
+          this.showToast(err?.message || 'Unable to export ARRIVE HTML report.');
+        }
       });
     }
 
@@ -593,13 +611,18 @@ export class AppController {
           unit_price_usd: price,
           grant_code: grant
         };
-        await this.apiFetch('/api/v1/purchases', { method: 'POST', body: poPayload });
+        const created = await this.apiFetch('/api/v1/purchases', { method: 'POST', body: poPayload });
+        const realOrder = created?.order || created;
+        const poId = realOrder?.order_id;
+        if (!poId) {
+          this.showToast(created?.message || 'Failed to create Purchase Order.');
+          return;
+        }
 
         // Append to UI table
         const tbody = document.querySelector('#purchases-table tbody');
         if (tbody) {
           const tr = document.createElement('tr');
-          const poId = `PO-2026-00${tbody.children.length + 1}`;
           const poIdEsc = this._escapeHtml(poId);
           tr.innerHTML = `
             <td><code>${poIdEsc}</code></td>
@@ -615,7 +638,7 @@ export class AppController {
           `;
           tbody.appendChild(tr);
         }
-        this.showToast(`📦 Created Purchase Order for: ${item}`);
+        this.showToast(`📦 Created Purchase Order ${poId} for: ${item}`);
       });
     }
 
@@ -624,7 +647,11 @@ export class AppController {
       const btn = e.target.closest('.btn-receive-po');
       if (btn) {
         const poId = btn.dataset.poid;
-        await this.apiFetch(`/api/v1/purchases/${poId}/receive`, { method: 'POST' });
+        const res = await this.apiFetch(`/api/v1/purchases/${encodeURIComponent(poId)}/receive`, { method: 'POST' });
+        if (res?.status !== 'success') {
+          this.showToast(res?.message || `Failed to receive ${poId}.`);
+          return;
+        }
         const tr = btn.closest('tr');
         if (tr) {
           const statusCell = tr.children[8];
@@ -639,9 +666,18 @@ export class AppController {
     // Export Purchases CSV
     const exportPoCsvBtn = document.getElementById('btn-export-purchases-csv');
     if (exportPoCsvBtn) {
-      exportPoCsvBtn.addEventListener('click', () => {
-        window.location.href = '/api/v1/purchases/export';
-        this.showToast('📥 Downloaded Purchase Orders ledger (CSV).');
+      exportPoCsvBtn.addEventListener('click', async () => {
+        try {
+          const res = await this.apiFetch('/api/v1/purchases/export');
+          if (res?.status === 'success' && typeof res.csv === 'string') {
+            downloadBlob(res.csv, 'Purchase_Orders_Ledger.csv', 'text/csv;charset=utf-8');
+            this.showToast('📥 Downloaded Purchase Orders ledger (CSV).');
+            return;
+          }
+          this.showToast(res?.message || 'Unable to export Purchase Orders CSV.');
+        } catch (err) {
+          this.showToast(err?.message || 'Unable to export Purchase Orders CSV.');
+        }
       });
     }
 
@@ -653,9 +689,10 @@ export class AppController {
         const title = document.getElementById('log-title-input')?.value || 'Daily Observation';
         const content = document.getElementById('log-content-input')?.value || '';
 
+        const authorName = this.state.userRole || 'Active Researcher';
         await this.apiFetch('/api/v1/logs', {
           method: 'POST',
-          body: { category: cat, title: title, content: content, body_md: content, author: 'Dr. Elena Rostova' }
+          body: { category: cat, title: title, content: content, body_md: content, author: authorName }
         });
 
         const tbody = document.querySelector('#progress-logs-table tbody');
@@ -667,7 +704,7 @@ export class AppController {
             <td>${this._escapeHtml(nowStr)}</td>
             <td><span class="badge" style="background:#3498db22; color:#3498db;">${this._escapeHtml(cat)}</span></td>
             <td><strong>${this._escapeHtml(title)}</strong></td>
-            <td>Dr. Elena Rostova</td>
+            <td>${this._escapeHtml(authorName)}</td>
             <td>${this._escapeHtml(snippet)}</td>
           `;
           tbody.insertBefore(tr, tbody.firstChild);
@@ -681,7 +718,7 @@ export class AppController {
       genRollupBtn.addEventListener('click', async () => {
         const start = document.getElementById('rollup-start-date')?.value || '2026-11-01';
         const end = document.getElementById('rollup-end-date')?.value || '2026-11-30';
-        await this.apiFetch('/api/v1/reports/progress', {
+        const res = await this.apiFetch('/api/v1/reports/progress', {
           method: 'POST',
           body: {
             title: `Progress Rollup (${start} to ${end})`,
@@ -689,22 +726,46 @@ export class AppController {
             period_end: end
           }
         });
+        if (res?.report?.report_id) {
+          this.state.lastProgressReportId = res.report.report_id;
+        }
         this.showToast(`🗓️ Generated unified lab progress rollup from ${start} to ${end}.`);
       });
     }
 
+    const resolveRollupId = () => this.state.lastProgressReportId || 'PROG-ROLLUP-CURRENT';
     const exportRollupMdBtn = document.getElementById('btn-export-rollup-md');
     if (exportRollupMdBtn) {
-      exportRollupMdBtn.addEventListener('click', () => {
-        window.location.href = '/api/v1/reports/progress/PROG-ROLLUP-CURRENT/export?format=markdown';
-        this.showToast('📊 Exported Progress Rollup (Markdown).');
+      exportRollupMdBtn.addEventListener('click', async () => {
+        try {
+          const repId = encodeURIComponent(resolveRollupId());
+          const res = await this.apiFetch(`/api/v1/reports/progress/${repId}/export?format=markdown`);
+          if (res?.status === 'success' && res?.report) {
+            downloadBlob(res.report, 'Lab_Progress_Rollup.md', 'text/markdown;charset=utf-8');
+            this.showToast('📊 Exported Progress Rollup (Markdown).');
+            return;
+          }
+          this.showToast(res?.message || 'Generate a progress rollup first.');
+        } catch (err) {
+          this.showToast(err?.message || 'Unable to export Progress Rollup Markdown.');
+        }
       });
     }
     const exportRollupHtmlBtn = document.getElementById('btn-export-rollup-html');
     if (exportRollupHtmlBtn) {
-      exportRollupHtmlBtn.addEventListener('click', () => {
-        window.open('/api/v1/reports/progress/PROG-ROLLUP-CURRENT/export?format=html', '_blank');
-        this.showToast('📊 Rendered Progress Rollup (HTML).');
+      exportRollupHtmlBtn.addEventListener('click', async () => {
+        try {
+          const repId = encodeURIComponent(resolveRollupId());
+          const res = await this.apiFetch(`/api/v1/reports/progress/${repId}/export?format=html`);
+          if (res?.status === 'success' && res?.report) {
+            downloadBlob(res.report, 'Lab_Progress_Rollup.html', 'text/html;charset=utf-8');
+            this.showToast('📊 Exported Progress Rollup (HTML).');
+            return;
+          }
+          this.showToast(res?.message || 'Generate a progress rollup first.');
+        } catch (err) {
+          this.showToast(err?.message || 'Unable to export Progress Rollup HTML.');
+        }
       });
     }
   }
@@ -1344,35 +1405,16 @@ export class AppController {
     const searchInput = document.getElementById('freezer-sample-search');
     if (searchInput) {
       searchInput.addEventListener('input', () => {
-        const query = searchInput.value.trim().toLowerCase();
+        const query = searchInput.value.trim();
+        if (this.freezerGrid && typeof this.freezerGrid._tubeMatchesQuery === 'function') {
+          this.freezerGrid._searchQuery = query;
+          this.freezerGrid._applySearchHighlight();
+          return;
+        }
         const cells = document.querySelectorAll('#freezer-grid-container .grid-cell-slot');
         cells.forEach((cell) => {
-          if (!query) {
-            cell.style.opacity = '1';
-            cell.style.boxShadow = '';
-            return;
-          }
-          const coord = cell.dataset.coord || '';
-          const tube = this.freezerGrid?.activeBox?.tubes?.get(coord);
-          if (!tube) {
-            cell.style.opacity = '0.2';
-            cell.style.boxShadow = '';
-            return;
-          }
-          const match = (
-            (tube.tubeId && tube.tubeId.toLowerCase().includes(query)) ||
-            (tube.sampleName && tube.sampleName.toLowerCase().includes(query)) ||
-            (tube.lineage && tube.lineage.constructId && tube.lineage.constructId.toLowerCase().includes(query)) ||
-            (tube.sampleType && tube.sampleType.toLowerCase().includes(query)) ||
-            coord.toLowerCase().includes(query)
-          );
-          if (match) {
-            cell.style.opacity = '1';
-            cell.style.boxShadow = '0 0 0 2px var(--primary, #2563eb)';
-          } else {
-            cell.style.opacity = '0.2';
-            cell.style.boxShadow = '';
-          }
+          cell.style.opacity = '1';
+          cell.style.boxShadow = '';
         });
       });
     }
@@ -1857,9 +1899,11 @@ Combined pool yield calculated at [[UNCERTAIN:id="ocr_5" text="19.25 mg" conf=0.
     const seq = seqInput ? seqInput.value.trim().toUpperCase() : 'TAATACGACTCACTATAGGG';
     const tubes = this.freezerGrid.tubes || this.freezerGrid.activeBox?.tubes;
 
-    const is10x10 = this.freezerGrid.options?.boxDimensions === '10x10';
-    const rows = is10x10 ? ['A','B','C','D','E','F','G','H','I','J'] : ['A','B','C','D','E','F','G','H','I'];
-    const colCount = is10x10 ? 10 : 9;
+    const dims = typeof this.freezerGrid._parseDimensions === 'function'
+      ? this.freezerGrid._parseDimensions(this.freezerGrid.options?.boxDimensions)
+      : { rowLetters: ['A','B','C','D','E','F','G','H','I'], cols: 9 };
+    const rows = dims.rowLetters;
+    const colCount = dims.cols;
 
     let emptyCoord = null;
     if (tubes) {

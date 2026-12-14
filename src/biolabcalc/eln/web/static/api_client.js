@@ -94,6 +94,10 @@ export class ELNApiClient {
     return this.request(path, { method: 'PUT', body, query });
   }
 
+  patch(path, body = {}, query = null) {
+    return this.request(path, { method: 'PATCH', body, query });
+  }
+
   delete(path, query = null) {
     return this.request(path, { method: 'DELETE', query });
   }
@@ -228,8 +232,36 @@ export class ELNApiClient {
     return this.get(`/inventory/boxes/${encodeURIComponent(boxId)}/grid`);
   }
 
+  createBox(payload) {
+    return this.post('/inventory/boxes', payload);
+  }
+
+  searchTubes(query = '', params = {}) {
+    const merged = Object.assign({}, params || {});
+    if (query !== undefined && query !== null && String(query).trim() !== '') {
+      merged.q = String(query).trim();
+    }
+    return this.get('/inventory/tubes', merged);
+  }
+
   placeTube(payload) {
     return this.post('/inventory/tubes', payload);
+  }
+
+  placeAliquots(payload) {
+    return this.post('/inventory/tubes/aliquots', payload);
+  }
+
+  updateTube(tubeId, payload) {
+    return this.patch(`/inventory/tubes/${encodeURIComponent(tubeId)}`, payload);
+  }
+
+  consumeTube(tubeId, payload) {
+    return this.post(`/inventory/tubes/${encodeURIComponent(tubeId)}/consume`, payload);
+  }
+
+  deleteTube(tubeId) {
+    return this.delete(`/inventory/tubes/${encodeURIComponent(tubeId)}`);
   }
 
   moveTube(tubeId, payload) {
@@ -238,6 +270,30 @@ export class ELNApiClient {
 
   getTubeLineage(tubeId) {
     return this.get(`/inventory/tubes/${encodeURIComponent(tubeId)}/lineage`);
+  }
+
+  getInventoryExcelUrl() {
+    return this._buildUrl('/inventory/export/excel');
+  }
+
+  getGeneralReagentsExcelUrl() {
+    return this._buildUrl('/inventory/export/general-reagents/excel');
+  }
+
+  getBoxExcelUrl(boxId) {
+    return this._buildUrl(`/inventory/boxes/${encodeURIComponent(boxId)}/export/excel`);
+  }
+
+  getBoxTemplateExcelUrl(boxId) {
+    return this._buildUrl(`/inventory/boxes/${encodeURIComponent(boxId)}/template/excel`);
+  }
+
+  importCsv(csvText, options = {}) {
+    return this.post('/inventory/import/csv', Object.assign({ csv_text: csvText, conflict_policy: 'upsert' }, options || {}));
+  }
+
+  importExcel(contentB64, options = {}) {
+    return this.post('/inventory/import/excel', Object.assign({ content_b64: contentB64, conflict_policy: 'upsert', auto_register_sequences: true }, options || {}));
   }
 
   // ---- Sequences ----
@@ -296,66 +352,77 @@ export class ELNApiClient {
   }
 
   updateTheme(payload) {
-    return this.put('/theme', payload);
+    return this.post('/theme', payload);
   }
 
   // ---- Approvals ----
-  listApprovals() {
-    return this.get('/approvals');
+  listApprovals(entryId = 'all') {
+    return this.get(`/v1/approvals/history/${encodeURIComponent(entryId)}`);
   }
 
   requestApproval(payload) {
-    return this.post('/approvals', payload);
+    return this.post('/v1/approvals/submit', payload);
   }
 
-  reviewApproval(approvalId, payload) {
-    return this.post(`/approvals/${encodeURIComponent(approvalId)}/review`, payload);
+  reviewApproval(entryId, payload) {
+    if (payload && payload.approve === false) {
+      return this.post('/v1/approvals/request-changes', Object.assign({ entry_id: entryId }, payload));
+    }
+    return this.post('/v1/approvals/sign', Object.assign({ entry_id: entryId }, payload));
   }
 
   // ---- Custom Experiments ----
   listCustomExperiments() {
-    return this.get('/custom-experiments');
+    return this.get('/v1/custom-experiments/templates');
   }
 
   createCustomExperiment(payload) {
-    return this.post('/custom-experiments', payload);
+    return this.post('/v1/custom-experiments/entries', payload);
   }
 
   getCustomExperiment(expId) {
-    return this.get(`/custom-experiments/${encodeURIComponent(expId)}`);
+    return this.get(`/v1/custom-experiments/entries/${encodeURIComponent(expId)}`);
   }
 
   addCustomExperimentRow(expId, payload) {
-    return this.post(`/custom-experiments/${encodeURIComponent(expId)}/rows`, payload);
+    return this.post(`/v1/custom-experiments/entries/${encodeURIComponent(expId)}`, payload);
   }
 
   // ---- In Vivo, Purchases, Audit Logs, Progress Reports ----
   listInVivoStudies() {
-    return this.get('/in-vivo/studies');
+    return this.get('/v1/in-vivo/studies');
   }
 
   createInVivoStudy(payload) {
-    return this.post('/in-vivo/studies', payload);
+    return this.post('/v1/in-vivo/studies', payload);
+  }
+
+  listInVivoExperiments() {
+    return this.get('/v1/in-vivo/experiments');
+  }
+
+  createInVivoExperiment(payload) {
+    return this.post('/v1/in-vivo/experiments', payload);
   }
 
   logInVivoObservation(studyId, payload) {
-    return this.post(`/in-vivo/studies/${encodeURIComponent(studyId)}/observations`, payload);
+    return this.post('/v1/in-vivo/observations', Object.assign({ subject_id: studyId }, payload));
   }
 
   listPurchases() {
-    return this.get('/purchases');
+    return this.get('/v1/purchases');
   }
 
   createPurchase(payload) {
-    return this.post('/purchases', payload);
+    return this.post('/v1/purchases', payload);
   }
 
   listAuditLogs(query = null) {
-    return this.get('/logs', query);
+    return this.get('/v1/logs', query);
   }
 
   generateProgressReport(payload = {}) {
-    return this.post('/reports/progress', payload);
+    return this.post('/v1/reports/progress', payload);
   }
 }
 

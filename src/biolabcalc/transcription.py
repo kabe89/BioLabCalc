@@ -307,8 +307,8 @@ class IVTResult:
     promoter_trimmed_nt: int = 0
     added_5prime_gs: int = 0
     initiation_efficiency_rating: str = "Optimal"
-    initiation_recommendations: List[str] = field(default_factory=list)
-    warnings: List[str] = field(default_factory=list)
+    initiation_recommendations: Tuple[str, ...] = ()
+    warnings: Tuple[str, ...] = ()
     polymerase: str = "T7"
     cap_analog: Optional[str] = None
     predicted_capping_efficiency_percent: Optional[float] = None
@@ -321,6 +321,12 @@ class IVTResult:
     end_5: str = "triphosphate"
     end_3: str = "hydroxyl"
     backbone: str = "monophosphate"
+
+    def __post_init__(self) -> None:
+        if isinstance(self.initiation_recommendations, (list, set)):
+            object.__setattr__(self, "initiation_recommendations", tuple(self.initiation_recommendations))
+        if isinstance(self.warnings, (list, set)):
+            object.__setattr__(self, "warnings", tuple(self.warnings))
 
     def _repr_html_(self) -> str:
         """Render clean HTML summary for Jupyter notebooks."""

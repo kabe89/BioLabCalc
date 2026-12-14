@@ -4,84 +4,148 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import difflib
+import importlib
 import json
 import os
 import re
 import sys
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Tuple
 
 from . import __version__
-from .units import UnitParser
-from .easy import dilute, convert as easy_convert
-from .molecular_weight import calculate_dna_mw, calculate_rna_mw, calculate_protein_mw
-from .transcription import calculate_ivt_yield, optimize_transcription_time
-from .pcr import calculate_pcr_kinetics, calculate_qpcr_efficiency, build_master_mix, optimize_pcr_protocol
-from .protein import quantify_protein_a280, calculate_extinction_coefficient
-from .western_blot import plan_western_blot, troubleshoot_western_blot
-from .lab_report import get_active_report, new_lab_report
-from .primers import design_primers, analyze_primer
-from .fluorescence import apply_fluorophore_modification, calculate_degree_of_labeling, get_fluorophore
-from .spectroscopy import prepare_standard_solution, assess_nanodrop_purity
-from .gels import simulate_gel, simulate_sds_page
-from .protocols import generate_pcr_protocol, format_protocol_markdown, format_protocol_html
-from .in_vivo import calculate_mouse_dose, evaluate_mouse_welfare, export_arrive_report_html, MouseExperimentRecord
-from .ecoli_growth import calculate_ecoli_growth, estimate_plasmid_yield, optimize_protein_induction
-try:
-    from .excel_extension import generate_lab_notebook_template, batch_process_excel
-except ImportError:
-    generate_lab_notebook_template, batch_process_excel = None, None
-try:
-    from .gel_annotator import GelAnnotator
-except ImportError:
-    GelAnnotator = None
-from .cloning import plan_restriction_digest, calculate_ligation, calculate_gibson_assembly, calculate_golden_gate_assembly
-from .buffers import calculate_buffer_recipe, calculate_hepes_ivt_buffer, calculate_ntp_ph_adjustment, BUFFER_CATALOG, CustomBufferBuilder, list_custom_buffers
-from .precipitation import calculate_precipitation, calculate_phenol_chloroform_extraction
-from .interactive_gel import save_interactive_app, launch_interactive_annotator
-from .batch_csv import process_batch_csv
-from .seq_utils import clean_sequence, reverse_complement, translate_dna
-from .sequence_store import (
-    SequenceRecord,
-    save_sequence,
-    get_sequence,
-    list_sequences,
-    delete_sequence,
-    import_fasta,
-    export_fasta,
-    DEFAULT_SEQUENCE_CATALOG,
+from .cli_inventory import (
+    INVENTORY_COMMAND_DISPATCH,
+    register_inventory_subparsers,
 )
-from .plasmid import (
-    PlasmidRecord,
-    PlasmidFeature,
-    extract_subsequence,
-    auto_annotate_plasmid,
-    parse_genbank,
-    export_genbank,
-    get_plasmid,
-    list_plasmids,
-    delete_plasmid,
-    STANDARD_PLASMID_CATALOG,
-    customize_backbone,
-)
-from .protein_recommender import (
-    recommend_protein_strategy,
-    analyze_protein_profile,
-)
-from .restriction_engine import (
-    RestrictionCutSite,
-    DigestedFragment,
-    RestrictionDigestPrediction,
-    predict_restriction_digest,
-)
-from .plasmid_engineering import (
-    EngineeredPlasmidResult,
-    engineer_plasmid,
-)
-from .interactive_plasmid import (
-    save_plasmid_workbench_html,
-    launch_plasmid_workbench,
-)
-from .easy import load_plasmid
+
+_OPTIONAL_LAZY_SYMBOLS = {"generate_lab_notebook_template", "batch_process_excel", "GelAnnotator"}
+
+_LAZY_IMPORTS: Dict[str, Tuple[str, str]] = {
+    "UnitParser": (".units", "UnitParser"),
+    "dilute": (".easy", "dilute"),
+    "easy_convert": (".easy", "convert"),
+    "load_plasmid": (".easy", "load_plasmid"),
+    "calculate_dna_mw": (".molecular_weight", "calculate_dna_mw"),
+    "calculate_rna_mw": (".molecular_weight", "calculate_rna_mw"),
+    "calculate_protein_mw": (".molecular_weight", "calculate_protein_mw"),
+    "calculate_ivt_yield": (".transcription", "calculate_ivt_yield"),
+    "optimize_transcription_time": (".transcription", "optimize_transcription_time"),
+    "calculate_pcr_kinetics": (".pcr", "calculate_pcr_kinetics"),
+    "calculate_qpcr_efficiency": (".pcr", "calculate_qpcr_efficiency"),
+    "build_master_mix": (".pcr", "build_master_mix"),
+    "optimize_pcr_protocol": (".pcr", "optimize_pcr_protocol"),
+    "quantify_protein_a280": (".protein", "quantify_protein_a280"),
+    "calculate_extinction_coefficient": (".protein", "calculate_extinction_coefficient"),
+    "plan_western_blot": (".western_blot", "plan_western_blot"),
+    "troubleshoot_western_blot": (".western_blot", "troubleshoot_western_blot"),
+    "get_active_report": (".lab_report", "get_active_report"),
+    "new_lab_report": (".lab_report", "new_lab_report"),
+    "design_primers": (".primers", "design_primers"),
+    "analyze_primer": (".primers", "analyze_primer"),
+    "apply_fluorophore_modification": (".fluorescence", "apply_fluorophore_modification"),
+    "calculate_degree_of_labeling": (".fluorescence", "calculate_degree_of_labeling"),
+    "get_fluorophore": (".fluorescence", "get_fluorophore"),
+    "prepare_standard_solution": (".spectroscopy", "prepare_standard_solution"),
+    "assess_nanodrop_purity": (".spectroscopy", "assess_nanodrop_purity"),
+    "simulate_gel": (".gels", "simulate_gel"),
+    "simulate_sds_page": (".gels", "simulate_sds_page"),
+    "generate_pcr_protocol": (".protocols", "generate_pcr_protocol"),
+    "format_protocol_markdown": (".protocols", "format_protocol_markdown"),
+    "format_protocol_html": (".protocols", "format_protocol_html"),
+    "calculate_mouse_dose": (".in_vivo", "calculate_mouse_dose"),
+    "evaluate_mouse_welfare": (".in_vivo", "evaluate_mouse_welfare"),
+    "export_arrive_report_html": (".in_vivo", "export_arrive_report_html"),
+    "MouseExperimentRecord": (".in_vivo", "MouseExperimentRecord"),
+    "calculate_ecoli_growth": (".ecoli_growth", "calculate_ecoli_growth"),
+    "estimate_plasmid_yield": (".ecoli_growth", "estimate_plasmid_yield"),
+    "optimize_protein_induction": (".ecoli_growth", "optimize_protein_induction"),
+    "generate_lab_notebook_template": (".excel_extension", "generate_lab_notebook_template"),
+    "batch_process_excel": (".excel_extension", "batch_process_excel"),
+    "GelAnnotator": (".gel_annotator", "GelAnnotator"),
+    "plan_restriction_digest": (".cloning", "plan_restriction_digest"),
+    "calculate_ligation": (".cloning", "calculate_ligation"),
+    "calculate_gibson_assembly": (".cloning", "calculate_gibson_assembly"),
+    "calculate_golden_gate_assembly": (".cloning", "calculate_golden_gate_assembly"),
+    "calculate_buffer_recipe": (".buffers", "calculate_buffer_recipe"),
+    "calculate_hepes_ivt_buffer": (".buffers", "calculate_hepes_ivt_buffer"),
+    "calculate_ntp_ph_adjustment": (".buffers", "calculate_ntp_ph_adjustment"),
+    "BUFFER_CATALOG": (".buffers", "BUFFER_CATALOG"),
+    "CustomBufferBuilder": (".buffers", "CustomBufferBuilder"),
+    "list_custom_buffers": (".buffers", "list_custom_buffers"),
+    "calculate_precipitation": (".precipitation", "calculate_precipitation"),
+    "calculate_phenol_chloroform_extraction": (".precipitation", "calculate_phenol_chloroform_extraction"),
+    "save_interactive_app": (".interactive_gel", "save_interactive_app"),
+    "launch_interactive_annotator": (".interactive_gel", "launch_interactive_annotator"),
+    "process_batch_csv": (".batch_csv", "process_batch_csv"),
+    "clean_sequence": (".seq_utils", "clean_sequence"),
+    "reverse_complement": (".seq_utils", "reverse_complement"),
+    "translate_dna": (".seq_utils", "translate_dna"),
+    "SequenceRecord": (".sequence_store", "SequenceRecord"),
+    "save_sequence": (".sequence_store", "save_sequence"),
+    "get_sequence": (".sequence_store", "get_sequence"),
+    "list_sequences": (".sequence_store", "list_sequences"),
+    "delete_sequence": (".sequence_store", "delete_sequence"),
+    "import_fasta": (".sequence_store", "import_fasta"),
+    "export_fasta": (".sequence_store", "export_fasta"),
+    "DEFAULT_SEQUENCE_CATALOG": (".sequence_store", "DEFAULT_SEQUENCE_CATALOG"),
+    "PlasmidRecord": (".plasmid", "PlasmidRecord"),
+    "PlasmidFeature": (".plasmid", "PlasmidFeature"),
+    "extract_subsequence": (".plasmid", "extract_subsequence"),
+    "auto_annotate_plasmid": (".plasmid", "auto_annotate_plasmid"),
+    "parse_genbank": (".plasmid", "parse_genbank"),
+    "export_genbank": (".plasmid", "export_genbank"),
+    "get_plasmid": (".plasmid", "get_plasmid"),
+    "list_plasmids": (".plasmid", "list_plasmids"),
+    "delete_plasmid": (".plasmid", "delete_plasmid"),
+    "STANDARD_PLASMID_CATALOG": (".plasmid", "STANDARD_PLASMID_CATALOG"),
+    "customize_backbone": (".plasmid", "customize_backbone"),
+    "recommend_protein_strategy": (".protein_recommender", "recommend_protein_strategy"),
+    "analyze_protein_profile": (".protein_recommender", "analyze_protein_profile"),
+    "RestrictionCutSite": (".restriction_engine", "RestrictionCutSite"),
+    "DigestedFragment": (".restriction_engine", "DigestedFragment"),
+    "RestrictionDigestPrediction": (".restriction_engine", "RestrictionDigestPrediction"),
+    "predict_restriction_digest": (".restriction_engine", "predict_restriction_digest"),
+    "EngineeredPlasmidResult": (".plasmid_engineering", "EngineeredPlasmidResult"),
+    "engineer_plasmid": (".plasmid_engineering", "engineer_plasmid"),
+    "save_plasmid_workbench_html": (".interactive_plasmid", "save_plasmid_workbench_html"),
+    "launch_plasmid_workbench": (".interactive_plasmid", "launch_plasmid_workbench"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    try:
+        mod = importlib.import_module(mod_name, package=__package__)
+        val = getattr(mod, attr_name)
+    except ImportError:
+        if name in _OPTIONAL_LAZY_SYMBOLS:
+            val = None
+        else:
+            raise
+    globals()[name] = val
+    return val
+
+
+def _hydrate_cli_globals() -> None:
+    """Resolve lazy CLI domain imports into module globals without clobbering test mocks."""
+    mod_cache: Dict[str, Any] = {}
+    g = globals()
+    for sym, (mod_name, attr_name) in _LAZY_IMPORTS.items():
+        if sym in g:
+            continue
+        try:
+            mod = mod_cache.get(mod_name)
+            if mod is None:
+                mod = importlib.import_module(mod_name, package=__package__)
+                mod_cache[mod_name] = mod
+            g[sym] = getattr(mod, attr_name)
+        except ImportError:
+            if sym in _OPTIONAL_LAZY_SYMBOLS:
+                g[sym] = None
+            else:
+                raise
 
 LADDER_CHOICES = [
     "1kb_dna",
@@ -167,6 +231,7 @@ def _maybe_log_report(result: Any, args: argparse.Namespace) -> None:
 
 def run_wizard():
     """Interactive prompt wizard for common wet-lab workflows."""
+    _hydrate_cli_globals()
     print()
     print("=" * 75)
     print("  BIOLABCALC INTERACTIVE BENCH CALCULATOR WIZARD")
@@ -1064,6 +1129,16 @@ def handle_gibson(args: argparse.Namespace) -> None:
 
 
 def handle_buffer(args: argparse.Namespace) -> None:
+    if getattr(args, "export_txt", None):
+        from .buffer_txt import export_buffer_list_txt
+
+        out_txt = export_buffer_list_txt(output_path=args.export_txt)
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "success", "buffer_txt_path": out_txt}, indent=2))
+            return
+        print(f"[OK] Exported editable buffer list & recipes to: {out_txt}")
+        return
+
     if getattr(args, "equil", None):
         from .buffers import solve_buffer_equilibrium
         res = solve_buffer_equilibrium(
@@ -1098,13 +1173,16 @@ def handle_buffer(args: argparse.Namespace) -> None:
         return
 
     if args.list or args.list_custom:
+        from .buffers import get_effective_buffer_catalog
+
+        eff_catalog = get_effective_buffer_catalog(txt_path=getattr(args, "buffer_txt", None))
         if not getattr(args, "quiet", False):
             print("=" * 65)
             print("LABORATORY BUFFER CATALOG")
             print("=" * 65)
         if not args.list_custom:
-            print("Standard Buffers:")
-            for k, v in BUFFER_CATALOG.items():
+            print("Standard & .txt Buffers:")
+            for k, v in eff_catalog.items():
                 print(f"  - {k:18s}: {v.get('name', k)}")
         c_bufs = list_custom_buffers()
         if c_bufs:
@@ -1166,7 +1244,11 @@ def handle_buffer(args: argparse.Namespace) -> None:
             print(f"[OK] Saved custom buffer '{b_name}' to disk storage!")
 
     elif args.buffer:
-        res = calculate_buffer_recipe(args.buffer, args.volume_ml)
+        res = calculate_buffer_recipe(
+            args.buffer,
+            args.volume_ml,
+            txt_path=getattr(args, "buffer_txt", None),
+        )
     else:
         print("Error: Specify a buffer name with -b / --buffer, or launch custom builder with --custom.")
         print("To list available buffers: biolabcalc buffer --list")
@@ -2704,7 +2786,7 @@ def handle_mouse(args: argparse.Namespace) -> None:
         from .in_vivo import MouseExperimentRecord, MouseSubject, MouseObservation, export_arrive_report_html, export_arrive_report_markdown
         title = getattr(args, "title", "Efficacy and Tolerability Evaluation in Preclinical Mouse Model")
         iacuc = getattr(args, "iacuc", "IACUC-2026-042")
-        pi = getattr(args, "pi", "Dr. Jane Doe")
+        pi = getattr(args, "pi", "Principal Investigator")
         out_path = getattr(args, "out", None)
 
         demo_sub = (
@@ -3042,11 +3124,47 @@ COMMAND_DISPATCH: Dict[str, Callable[[argparse.Namespace], None]] = {
     "lamp": handle_lamp,
     "rpa-check": handle_rpa_check,
     "proteomics-digest": handle_proteomics_digest,
+    **INVENTORY_COMMAND_DISPATCH,
 }
 
 
+_DASH_VALUE_FLAGS = frozenset(
+    {
+        "--storage-temp",
+        "--freezer",
+        "--box-label",
+        "--box-id",
+        "--rack",
+        "--query",
+        "--title",
+        "--notes",
+        "--seq",
+        "-s",
+    }
+)
+
+
 class _BioLabArgumentParser(argparse.ArgumentParser):
-    """ArgumentParser subclass providing difflib typo suggestions for subcommands."""
+    """ArgumentParser subclass with difflib typo suggestions and dash-prefixed string values."""
+
+    def parse_known_args(self, args=None, namespace=None):  # type: ignore[override]
+        raw_args = list(sys.argv[1:] if args is None else args)
+        normalized: list[str] = []
+        i = 0
+        while i < len(raw_args):
+            tok = raw_args[i]
+            if (
+                tok in _DASH_VALUE_FLAGS
+                and i + 1 < len(raw_args)
+                and isinstance(raw_args[i + 1], str)
+                and re.match(r"^-\d", raw_args[i + 1])
+            ):
+                normalized.append(f"{tok}={raw_args[i + 1]}")
+                i += 2
+                continue
+            normalized.append(tok)
+            i += 1
+        return super().parse_known_args(normalized, namespace=namespace)
 
     def error(self, message: str) -> None:
         m = re.search(r"invalid choice:\s*'([^']+)'", message)
@@ -3276,6 +3394,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_buf.add_argument("--custom", action="store_true", help="Launch interactive custom buffer builder")
     p_buf.add_argument("--list", action="store_true", help="List all standard and custom buffers in the catalog")
     p_buf.add_argument("--list-custom", action="store_true", help="List custom buffers saved on disk")
+    p_buf.add_argument("--buffer-txt", default=None, help="Path to user-editable buffer_recipes.txt file")
+    p_buf.add_argument("--export-txt", nargs="?", const="buffer_recipes.txt", default=None, help="Export editable buffer list and recipes to a .txt file (default: buffer_recipes.txt)")
     p_buf.add_argument("--equil", default=None, help="Solve competitive buffer speciation (e.g. 'Tris=50mM,EGTA=5mM,MgCl2=10mM,ATP=4mM')")
     p_buf.add_argument("--ph", type=float, default=7.4, help="Target pH for equilibrium speciation (default: 7.4)")
     p_buf.add_argument("--temp", type=float, default=25.0, help="Formulation temperature in Celsius (default: 25.0)")
@@ -3756,6 +3876,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdig.add_argument("--json", action="store_true", help="Output results in JSON format")
     p_pdig.add_argument("--compact", action="store_true", help="Compact JSON output")
 
+    register_inventory_subparsers(subparsers, common)
+
     return parser
 
 
@@ -3771,6 +3893,9 @@ def main(argv: list[str] | None = None) -> None:
     if not handler:
         parser.print_help()
         sys.exit(1)
+
+    if args.command not in INVENTORY_COMMAND_DISPATCH:
+        _hydrate_cli_globals()
 
     try:
         handler(args)

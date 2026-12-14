@@ -130,9 +130,15 @@ class ABFParser:
         Raises:
             ValueError: If the file header or magic bytes are unsupported.
         """
-        if isinstance(source, (str, Path)):
+        if isinstance(source, Path):
             with open(source, "rb") as f:
                 data = f.read()
+        elif isinstance(source, str):
+            if "\n" not in source and "\r" not in source and len(source) < 260:
+                with open(source, "rb") as f:
+                    data = f.read()
+            else:
+                data = source.encode("utf-8")
         elif isinstance(source, bytes):
             data = source
         else:

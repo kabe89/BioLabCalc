@@ -8,7 +8,7 @@ try:
 except Exception:
     mimetypes.inited = True
 
-__version__ = "1.6.0"
+__version__ = "1.6.5"
 
 from .seq_utils import (
     clean_sequence,
@@ -222,6 +222,7 @@ from .lab_report import (
     LabReport,
     MeasurementRecord,
     ParameterStatistics,
+    TubeLogRecord,
     new_lab_report,
     get_active_report,
     record_measurement,
@@ -365,11 +366,33 @@ try:
         batch_process_excel,
         generate_lab_notebook_template,
         export_analysis_to_excel,
+        generate_box_logging_sheet,
+        generate_box_logging_sheet_bytes,
+        generate_general_reagents_sheet,
+        generate_general_reagents_sheet_bytes,
+        generate_mass_box_logging_sheets,
+        generate_mass_box_logging_sheets_bytes,
+        export_tube_inventory_to_excel,
+        export_tube_inventory_to_excel_bytes,
+        batch_import_tubes_from_excel,
+        batch_import_tubes_from_excel_bytes,
+        batch_import_directory_of_excel_sheets,
     )
 except Exception:
     batch_process_excel = None
     generate_lab_notebook_template = None
     export_analysis_to_excel = None
+    generate_box_logging_sheet = None
+    generate_box_logging_sheet_bytes = None
+    generate_general_reagents_sheet = None
+    generate_general_reagents_sheet_bytes = None
+    generate_mass_box_logging_sheets = None
+    generate_mass_box_logging_sheets_bytes = None
+    export_tube_inventory_to_excel = None
+    export_tube_inventory_to_excel_bytes = None
+    batch_import_tubes_from_excel = None
+    batch_import_tubes_from_excel_bytes = None
+    batch_import_directory_of_excel_sheets = None
 
 from .in_vivo import (
     MouseStrainModel,
@@ -501,6 +524,62 @@ from .thermal_shift import (
     savitzky_golay_smooth_and_derivative,
     analyze_thermal_shift,
     compare_thermal_shifts,
+)
+from .resource_registry import (
+    COMMON_REAGENT_ACRONYMS,
+    ReagentComponent,
+    SequenceEntry,
+    ProteinEntry,
+    LabResourceEntry,
+    LabResourceRegistry,
+    get_default_registry_db_path,
+    parse_aliases,
+    format_aliases,
+    ensure_database_schema,
+)
+from .tube_inventory import (
+    VALID_SAMPLE_TYPES,
+    VALID_CONCENTRATION_UNITS,
+    VALID_VOLUME_UNITS,
+    VALID_TUBE_TYPES,
+    VALID_PREP_SCALES,
+    FreezerBoxSpec,
+    TubeRecord,
+    TubeInventory,
+    parse_reagent_shorthand,
+    enrich_from_registry,
+)
+from .lab_users import (
+    LabUser,
+    normalize_user_id,
+    derive_initials,
+    get_default_user_config_path,
+    upsert_user,
+    get_user,
+    resolve_users,
+    list_users,
+    set_active_user,
+    get_active_user,
+    mark_user_left_lab,
+)
+from .lab_search import search_lab_inventory
+from .inventory_interop import (
+    export_to_fasta,
+    import_from_fasta,
+    import_from_genbank,
+    export_inventory_profile,
+    import_inventory_profile,
+    format_bench_card,
+)
+from .tube_usability import (
+    create_inventory_snapshot,
+    rollback_last_snapshot,
+    append_audit_event,
+    read_audit_log,
+    calculate_dilution_from_tube,
+    write_starter_box_manifest,
+    export_cryo_labels_csv,
+    export_cryo_labels_svg,
 )
 
 from . import eln
@@ -671,6 +750,7 @@ __all__ = [
     "LabReport",
     "MeasurementRecord",
     "ParameterStatistics",
+    "TubeLogRecord",
     "new_lab_report",
     "get_active_report",
     "record_measurement",
@@ -683,6 +763,17 @@ __all__ = [
     "generate_lab_notebook_template",
     "batch_process_excel",
     "export_analysis_to_excel",
+    "generate_box_logging_sheet",
+    "generate_box_logging_sheet_bytes",
+    "generate_general_reagents_sheet",
+    "generate_general_reagents_sheet_bytes",
+    "generate_mass_box_logging_sheets",
+    "generate_mass_box_logging_sheets_bytes",
+    "export_tube_inventory_to_excel",
+    "export_tube_inventory_to_excel_bytes",
+    "batch_import_tubes_from_excel",
+    "batch_import_tubes_from_excel_bytes",
+    "batch_import_directory_of_excel_sheets",
     "GelAnnotator",
     "get_interactive_html",
     "save_interactive_app",
@@ -892,4 +983,51 @@ __all__ = [
     "savitzky_golay_smooth_and_derivative",
     "analyze_thermal_shift",
     "compare_thermal_shifts",
+    # Offline SQLite Registry & Tube/Reagent Inventory
+    "COMMON_REAGENT_ACRONYMS",
+    "ReagentComponent",
+    "SequenceEntry",
+    "ProteinEntry",
+    "LabResourceEntry",
+    "LabResourceRegistry",
+    "get_default_registry_db_path",
+    "parse_aliases",
+    "format_aliases",
+    "ensure_database_schema",
+    "VALID_SAMPLE_TYPES",
+    "VALID_CONCENTRATION_UNITS",
+    "VALID_VOLUME_UNITS",
+    "VALID_TUBE_TYPES",
+    "VALID_PREP_SCALES",
+    "FreezerBoxSpec",
+    "TubeRecord",
+    "TubeInventory",
+    "parse_reagent_shorthand",
+    "enrich_from_registry",
+    "LabUser",
+    "normalize_user_id",
+    "derive_initials",
+    "get_default_user_config_path",
+    "upsert_user",
+    "get_user",
+    "resolve_users",
+    "list_users",
+    "set_active_user",
+    "get_active_user",
+    "mark_user_left_lab",
+    "search_lab_inventory",
+    "export_to_fasta",
+    "import_from_fasta",
+    "import_from_genbank",
+    "export_inventory_profile",
+    "import_inventory_profile",
+    "format_bench_card",
+    "create_inventory_snapshot",
+    "rollback_last_snapshot",
+    "append_audit_event",
+    "read_audit_log",
+    "calculate_dilution_from_tube",
+    "write_starter_box_manifest",
+    "export_cryo_labels_csv",
+    "export_cryo_labels_svg",
 ]

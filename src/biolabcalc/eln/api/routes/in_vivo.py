@@ -7,36 +7,15 @@ longitudinal welfare scoring, tissue harvesting linkages, and ARRIVE 2.0 report 
 
 from __future__ import annotations
 
-import functools
-import os
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ...services.in_vivo_service import get_in_vivo_service
-from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service, require_http_permission as _require_http_permission
 from ..router import Router
 
 router = Router(prefix="/api/v1/in-vivo")
 in_vivo_service = get_in_vivo_service()
 auth_service = get_auth_service()
-
-
-def _require_http_permission(permission: str) -> Callable:
-    checker = auth_service.require_permission(permission)
-
-    def decorator(func: Callable) -> Callable:
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            if (
-                kwargs.get("current_user") is not None
-                or any(isinstance(a, UserSession) for a in args)
-                or os.environ.get("BIOLABCALC_STRICT_AUTH") == "1"
-            ):
-                return checker(func)(*args, **kwargs)
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    return decorator
 
 
 @router.get("/strains")
@@ -122,6 +101,19 @@ def list_experiments(current_user: Optional[UserSession] = None) -> Dict[str, An
     return {"status": "success", "count": len(experiments), "experiments": experiments}
 
 
+@router.get("/studies")
+def list_studies(current_user: Optional[UserSession] = None) -> Dict[str, Any]:
+    """Alias for /experiments so /in-vivo/studies callers resolve cleanly."""
+    return list_experiments(current_user=current_user)
+
+
+@router.post("/studies")
+@_require_http_permission(PERM_ENTRY_CREATE)
+def create_study(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
+    """Alias for POST /experiments so /in-vivo/studies callers resolve cleanly."""
+    return create_experiment(payload, current_user=current_user)
+
+
 @router.post("/experiments")
 @_require_http_permission(PERM_ENTRY_CREATE)
 def create_experiment(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
@@ -147,7 +139,7 @@ def get_experiment(experiment_id: str, current_user: Optional[UserSession] = Non
     """Fetch details of a single experiment."""
     exp = in_vivo_service.get_experiment(experiment_id)
     if not exp:
-        return {"status": "error", "message": f"Experiment '{experiment_id}' not found"}
+        return {"status": "error", "message": f"Experiment '{experiment_id}' not found"}, 404
     return {"status": "success", "experiment": exp}
 
 

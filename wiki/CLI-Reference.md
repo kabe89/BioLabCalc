@@ -99,6 +99,10 @@ Subcommands performing biophysical or protocol calculations (`pcr`, `ivt`, `prot
 | [`lamp`](#43-quantitative-assays-multi-omics--v160-subcommands) | Isothermal | 10X LAMP primer mix and colorimetric Tris buffer warning |
 | [`rpa-check`](#43-quantitative-assays-multi-omics--v160-subcommands) | Isothermal | RPA 30–35 nt primer QC validation |
 | [`proteomics-digest`](#43-quantitative-assays-multi-omics--v160-subcommands) | Proteomics | 7-protease in-silico cleavage, PTM mass shifts, m/z, and GRAVY |
+| [`tube`](#44-tube) | Freezer LIMS | Box/half-box/tray Excel sheets, tube logging, alerts, labels, and DB sync |
+| [`registry`](#45-registry) | Offline Catalog | SQLite sequence, protein, buffer/reagent registry, FASTA/GenBank import |
+| [`user`](#46-user) | Identity | Set-once researcher configuration and alumni offboarding handoffs |
+| [`search`](#47-search) | Smart Search | Unified relevance-ranked search across tubes, reagents, sequences, and proteins |
 
 ---
 
@@ -1637,7 +1641,120 @@ biolabcalc proteomics-digest --seq "MVKVYAPASSANMSVGFDVLGAAVTPVDGALLGDVVTVEAAETF
 
 ---
 
+### 44. `tube`
+
+Manages physical freezer inventory, color-coded Excel box/tray logging sheets, aliquot tracking, buffer safety warnings, cryo-labels, and Excel-to-database synchronization (`cli_inventory.py`, `tube_inventory.py`, `tube_usability.py`, `inventory_interop.py`).
+
+#### Tube Subcommands
+
+| Action | Function |
+| :--- | :--- |
+| `new-box-sheet` | Generate a styled Excel box/half-box/tray sheet with formula columns, dropdowns, and 2D grid map |
+| `new-reagents-sheet` | Generate a dedicated `General_Reagents_Log` workbook with seeded common acronyms |
+| `mass-box-sheets` | Bulk-generate multiple box workbooks plus `Master_Freezer_Index.xlsx` (`per_box` or `combined` layout) |
+| `add` | Log a tube or sequential aliquots with shorthand auto-parsing (`10% APS`, `6X DNA Loading Dye`) and registry enrichment |
+| `quick-log` | Interactive benchtop logger reusing set-once owner profile and last-session freezer/box defaults |
+| `list` / `search` | Filter or search tubes by name, alias, cycle, buffer, custom field, sequence, or linked registry protein/sequence |
+| `consume` | Deduct liquid volume (`uL`/`mL`/`L`), increment freeze-thaw counter, and flag `Low Vol` / `Depleted` |
+| `move` / `clone` | Relocate a tube across slots/boxes or duplicate into the next available coordinate |
+| `box-map` | Render an ASCII 2D coordinate occupancy grid in the terminal |
+| `dilute-from-tube` | Bridge tube stock concentration into $C_1 V_1 = C_2 V_2$ working reaction prep (`--consume` optional) |
+| `alerts` | Report `expired`, `expiring_soon`, `low_volume`, `freeze_thaw_warning`, `storage_buffer_warning`, duplicates, and alumni stocks |
+| `export-excel` | Export full JSON inventory (`Master_Tube_Log` + `Summary_By_Box` + custom columns) to `.xlsx` |
+| `import-excel` / `sync-excel` | Ingest updated `.xlsx` box/master workbooks into JSON inventory (`--conflict upsert` default), registry DB, and optional ELN SQLite DB (`--sync-eln`, `--eln-db`) |
+| `import-dir` | Recursively ingest a directory of box `.xlsx` sheets and `General_Reagents/` workbooks |
+| `import-csv` / `export-profile` / `import-profile` | CSV, Benchling, Quartzy, and generic TSV round-trip interoperability |
+| `export-fasta` | Export sequenced tubes as multi-FASTA |
+| `bench-card` | Render a copy-ready Markdown or plain-text Bench Card summary |
+| `labels` | Export Brady/Dymo cryo-label CSV or printable Avery SVG sheets |
+| `init-manifest` / `undo-import` | Create starter `boxes_manifest.csv` or rollback to the latest pre-import JSON snapshot |
+
+#### Supported Box, Half-Box & Tray Layouts (`--box-type` / `--slots`)
+
+* **Standard Cryo Boxes**: `8x8` (64), `9x9` (81), `10x10` (100)
+* **Half Boxes**: `5x9` / `9x5` / `half` / `half_box` / `half-box` (45 slots), `5x10` / `10x5` (50 slots)
+* **Trays & Plates**: `6-well` (`2x3`), `12-well` (`3x4`), `4x6` / `24-well` / `tray` (24 slots), `6x8` / `48-well` (48 slots), `8x12` / `96-well` (96 slots), `16x24` / `384-well` (384 slots), or custom `RxC` up to 26 rows.
+
+#### Examples
+
+```bash
+# Generate a half-box (5x9 = 45 slots) Excel sheet at -80°C
+biolabcalc tube new-box-sheet --box-label "Enzymes-Half-1" --box-type half_box --storage-temp "-80°C" -o enzymes_half.xlsx
+
+# Log a tube (hyphenated --storage-temp values like -80C / -20C are parsed cleanly without quotes)
+biolabcalc tube add --name "T7 RNAP Stock" --type Protein --protein-type Enzyme \
+  --volume 500 --conc 2.85 --conc-unit mg/mL --storage-temp -80C \
+  --composition "50 mM Tris-HCl pH 7.9, 100 mM NaCl, 1 mM DTT, 50% Glycerol" \
+  --ph 7.9 --ph-temp 25 --box-label "Enzymes-Half-1" --aliquots 4
+
+# Sync edits made inside an Excel workbook back into JSON inventory, SQLite Registry, and ELN SQLite DB
+biolabcalc tube sync-excel -i enzymes_half.xlsx --sync-eln --db registry.sqlite
+
+# Check buffer safety, freeze-thaw, low-volume, and expiry alerts
+biolabcalc tube alerts --low-vol 15 --days 30
+```
+
+---
+
+### 45. `registry`
+
+Manages the offline SQLite catalog of DNA/RNA/aptamer sequences, proteins, and scalable buffer/reagent recipes (`resource_registry.py`).
+
+| Action | Description |
+| :--- | :--- |
+| `init` | Initialize local SQLite registry schema (cached via `PRAGMA user_version`) |
+| `seed-acronyms` | Populate standard lab acronyms (`TBE`, `TAE`, `PBS`, `APS`, `Laemmli`, etc.) |
+| `add-seq` | Register/update a DNA, RNA, aptamer, primer, or plasmid entry with auto-calculated MW & GC% |
+| `add-protein` | Register/update a named protein entry with sequence, MW, pI, $\varepsilon_{280}$, and default buffer |
+| `add-resource` | Register a buffer or chemical stock with structured scalable `--component` formulas |
+| `scale-buffer` | Compute exact solute masses (g) and stock volumes (mL) for any final buffer volume |
+| `import-fasta` / `import-genbank` | Batch-import `.fasta` or `.gb`/`.gbk` constructs into the sequence registry |
+| `import-legacy-aptamers` | Read-only migration from legacy SQLite aptamer databases |
+| `search` / `export-catalog` | Search unified registry views or export CSV/JSON catalogs |
+
+```bash
+biolabcalc registry add-protein --name "T7 RNA Polymerase" --alt-names "T7RNAP|pET-28a-T7RNAP" --protein-type Enzyme --seq "MNTINIAKNDF..."
+biolabcalc registry scale-buffer --name "10X TBE" --volume-ml 2000
+```
+
+---
+
+### 46. `user`
+
+Manages anonymized researcher identity configuration (`user_config.json`), live SQLite ownership directory, and alumni offboarding (`lab_users.py`).
+
+| Action | Description |
+| :--- | :--- |
+| `set-me` | Configure active researcher identity (`--name`, `--initials`, `--role`, `--default-communal`) once locally |
+| `whoami` | Display active researcher profile and live Active/Alumni status |
+| `list` | List registered lab researchers (`--active-only` or `--alumni-only`) |
+| `mark-left` | Mark a departed researcher as `Alumni`, promote tubes to communal access (`--auto-communal`), and optionally reassign stewardship (`--successor`) while preserving immutable `maker_id` |
+
+---
+
+### 47. `search`
+
+Unified relevance-ranked smart search across physical freezer tubes, general reagents, sequences, proteins, and owners (`lab_search.py`). Resolves linked sequence and protein records automatically — searching for `"T7 RNA polymerase"` locates tubes matching the construct name, `sequence_ref` / `construct_id`, `"T7RNAP"` shorthand, direct sequence overlap, or 6-frame translated ORF.
+
+| Flag | Description |
+| :--- | :--- |
+| `query` / `--query` | Free-text query across names, aliases, linked proteins/sequences, buffers, custom fields, and refs |
+| `--seq-query` | Substring or coding-sequence query across direct and linked registry sequences |
+| `--owner` / `--maker` | Filter by current steward or original maker ID, name, or initials |
+| `--communal-only` / `--personal-only` | Filter by shared communal vs personal lab stocks |
+| `--active-owners-only` / `--left-lab-only` | Filter by live Active vs Alumni ownership |
+| `--in-stock-only` | Exclude `Depleted`, `Empty`, or `<= 0` volume tubes |
+| `--box-label` / `--freezer` / `--type` / `--cycle` | Physical location, biomolecule type, and SELEX round filters |
+
+```bash
+# Find physical tubes, plasmids, and catalog entries corresponding to T7 RNA polymerase
+biolabcalc search "T7 RNA polymerase" --in-stock-only --json
+```
+
+---
+
 ## 🔗 Related Documentation
+* [Inventory & Freezer LIMS](Inventory-&-Freezer-LIMS) — Cold-chain 6-tier hierarchy, half-box/tray grids, Excel sync, and smart search.
 * [Electronic Lab Notebook (ELN)](Electronic-Lab-Notebook-(ELN)) — Interactive web interface and cross-section reactive routing.
 * [Python API Reference](Python-API-Reference) — Python functions, workflows, and `auto_record` specification.
 * [GxP Compliance & Audit Trails](GxP-Compliance-&-Audit-Trails) — 21 CFR Part 11 electronic records and hash validation.

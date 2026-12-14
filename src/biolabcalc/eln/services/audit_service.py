@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import threading
 import uuid
@@ -296,14 +297,14 @@ class AuditService:
                     {"seq": self._seq_counter, "event": event.to_dict()},
                 )
                 self._seq_counter += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).error("Failed to persist audit event %s to SQLite: %s", event_id, exc)
             if self._log_path:
                 try:
                     with open(self._log_path, "a", encoding="utf-8") as f:
                         f.write(json.dumps(event.to_dict()) + "\n")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).error("Failed to append audit event %s to log file: %s", event_id, exc)
             return event
 
     def get_trail(
@@ -322,12 +323,16 @@ class AuditService:
         """
         with self._lock:
             self._sync_store()
-            filtered = self._events
-            if entity_type is not None:
-                filtered = [e for e in filtered if e.entity_type == entity_type]
-            if entity_id is not None:
-                filtered = [e for e in filtered if e.entity_id == entity_id]
-            return list(reversed(filtered))[:limit]
+            out: List[AuditEvent] = []
+            for e in reversed(self._events):
+                if entity_type is not None and e.entity_type != entity_type:
+                    continue
+                if entity_id is not None and e.entity_id != entity_id:
+                    continue
+                out.append(e)
+                if limit > 0 and len(out) >= limit:
+                    break
+            return out
 
     def verify_integrity(self) -> Tuple[bool, Optional[str]]:
         """

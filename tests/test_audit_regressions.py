@@ -245,6 +245,82 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(res2["status"], "success")
         self.assertEqual(res2["log"]["body_md"], "Text in body_md field")
 
+    def test_cli_accepts_dash_prefixed_storage_temp_string(self) -> None:
+        from biolabcalc.cli import build_parser
+
+        parser = build_parser()
+        ns1 = parser.parse_args(["tube", "add", "--name", "SampleA", "--storage-temp", "-80C"])
+        self.assertEqual(ns1.storage_temp, "-80C")
+        ns2 = parser.parse_args(["tube", "new-box-sheet", "--storage-temp", "-20°C", "--box-type", "half-box"])
+        self.assertEqual(ns2.storage_temp, "-20°C")
+        self.assertEqual(ns2.box_type, "half-box")
+
+    def test_scientific_engine_audit_a_fixes(self) -> None:
+        from biolabcalc.allostery import trace_allosteric_paths
+        from biolabcalc.buffers import solve_buffer_equilibrium
+        from biolabcalc.dose_response import _eval_5pl_scalar
+        from biolabcalc.gels import LaneMetadata
+        from biolabcalc.plasmid import PlasmidFeature, PlasmidRecord, insert_subsequence
+        from biolabcalc.primers import calculate_dimer_dg
+
+        buf = solve_buffer_equilibrium([{"name": "MgCl2", "conc_mm": 10.0}, {"name": "EDTA", "conc_mm": 0.0}])
+        self.assertAlmostEqual(buf.free_mg_conc_m, 0.01, places=5)
+
+        val_5pl = _eval_5pl_scalar(1e12, 0.0, 100.0, 1.0, 2.0, 15.0)
+        self.assertAlmostEqual(val_5pl, 0.0, places=6)
+
+        _, _, dg3 = calculate_dimer_dg("AAAAAGGGGCCCC", "TTTTTTTTCCCC")
+        self.assertLess(dg3, 0.0)
+
+        pdb = "\n".join(
+            [
+                "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C",
+                "ATOM      2  CA  GLY A   2       3.800   0.000   0.000  1.00 20.00           C",
+                "ATOM      3  CA  VAL A   3       7.600   0.000   0.000  1.00 20.00           C",
+                "ATOM      4  CA  SER B   1       0.000   5.000   0.000  1.00 20.00           C",
+                "ATOM      5  CA  LEU B   4       3.800   5.000   0.000  1.00 20.00           C",
+            ]
+        )
+        net = trace_allosteric_paths(pdb, source_resid=1, sink_resid=4, cutoff_angstroms=6.0, source_chain="B")
+        self.assertEqual(len(net.nodes), 5)
+
+        p = PlasmidRecord(
+            id="p1",
+            name="Test",
+            sequence="ATGC" * 10,
+            topology="circular",
+            features=(PlasmidFeature("Ori", "origin", 12, 20),),
+        )
+        edited = insert_subsequence(p, 35, "GGGGGG", replace_end_1based=5)
+        self.assertTrue(any(f.name == "Ori" for f in edited.features))
+
+        lm = LaneMetadata(lane_index=1, sample_name="L1", custom_columns={"a": "1"})
+        with self.assertRaises(TypeError):
+            lm.custom_columns["a"] = "2"
+
+    def test_eln_security_escaping_expiry_and_sealed_hmac(self) -> None:
+        from biolabcalc.eln.api.auth import UserSession
+        from biolabcalc.eln.services.approval_service import ApprovalService
+        from biolabcalc.eln.storage.preview_generator import PreviewGenerator
+
+        svg_res = PreviewGenerator.generate_trace_preview_svg(
+            x_data=[0.0, 1.0],
+            y_series={"<script>x</script>": [1.0, 2.0]},
+            title="A&B <script>alert(1)</script>",
+            x_label="X&Y",
+            y_label="Y<Z",
+        )
+        svg_text = svg_res.preview_bytes.decode("utf-8")
+        self.assertNotIn("<script>", svg_text)
+        self.assertIn("&lt;script&gt;", svg_text)
+
+        sess = UserSession("u1", "u1", "U1", "active_researcher", "tok", "2020-01-01T00:00:00", expires_at="2020-01-01T00:00:00")
+        self.assertTrue(sess.is_expired())
+
+        sig = ApprovalService._compute_seal("E1", "U1", "D1", "U2", "T1", secret="super-secret")
+        self.assertTrue(ApprovalService.verify_seal("E1", sig, "U1", "D1", "U2", "T1", secret="super-secret"))
+        self.assertFalse(ApprovalService.verify_seal("E1", sig, "U1", "D1", "U2", "T1", secret="wrong-secret"))
+
 
 if __name__ == "__main__":
     unittest.main()

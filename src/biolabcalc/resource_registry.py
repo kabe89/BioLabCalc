@@ -724,15 +724,27 @@ COMMON_REAGENT_ACRONYMS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def get_effective_reagent_acronyms(txt_path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Return built-in reagent specs merged with any user-edited buffer_recipes.txt entries."""
+    from .buffer_txt import load_buffer_overrides_from_txt
+
+    merged: Dict[str, Dict[str, Any]] = dict(COMMON_REAGENT_ACRONYMS)
+    txt_reagents, _ = load_buffer_overrides_from_txt(txt_path)
+    for k, spec in txt_reagents.items():
+        merged[k] = spec
+    return merged
+
+
 def _find_acronym_spec(name_or_alias: str) -> Optional[Dict[str, Any]]:
-    """Match a token or prefixed shorthand (e.g. '10% APS', '0.5 M EDTA') against COMMON_REAGENT_ACRONYMS."""
+    """Match a token or prefixed shorthand (e.g. '10% APS', '0.5 M EDTA') against effective reagent specs."""
     q = _sanitize_nullable_text(name_or_alias)
     if not q:
         return None
     q_low = q.lower()
+    catalog = get_effective_reagent_acronyms()
 
     # 1. Direct key, canonical name, acronym, or alt_name match
-    for key, spec in COMMON_REAGENT_ACRONYMS.items():
+    for key, spec in catalog.items():
         if key.lower() == q_low:
             return spec
         if str(spec.get("name", "")).lower() == q_low:
@@ -755,9 +767,9 @@ def _find_acronym_spec(name_or_alias: str) -> Optional[Dict[str, Any]]:
         return _find_acronym_spec(stripped)
 
     # 3. Token boundary match inside longer strings (longest key first so '10X TBE' beats 'TBE')
-    for key in sorted(COMMON_REAGENT_ACRONYMS.keys(), key=len, reverse=True):
+    for key in sorted(catalog.keys(), key=len, reverse=True):
         if re.search(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])", q, flags=re.IGNORECASE):
-            return COMMON_REAGENT_ACRONYMS[key]
+            return catalog[key]
     return None
 
 
@@ -1700,7 +1712,7 @@ class LabResourceRegistry:
             conn.close()
 
         count = 0
-        for key, spec in COMMON_REAGENT_ACRONYMS.items():
+        for key, spec in get_effective_reagent_acronyms().items():
             canonical_name = str(spec.get("name") or key)
             if not overwrite and canonical_name in existing_names:
                 continue
@@ -2090,7 +2102,7 @@ class LabResourceRegistry:
         finally:
             conn.close()
 
-        for key, spec in COMMON_REAGENT_ACRONYMS.items():
+        for key, spec in get_effective_reagent_acronyms().items():
             cname = str(spec.get("name") or key)
             if cname.lower() not in seen_names:
                 all_items.append(self._acronym_spec_to_catalog_dict(key, spec))
@@ -2142,7 +2154,7 @@ class LabResourceRegistry:
             conn.close()
 
         if include_builtin_acronyms:
-            for key, spec in COMMON_REAGENT_ACRONYMS.items():
+            for key, spec in get_effective_reagent_acronyms().items():
                 cname = str(spec.get("name") or key)
                 if cname.lower() not in seen_names:
                     items.append(self._acronym_spec_to_catalog_dict(key, spec))

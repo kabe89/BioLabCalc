@@ -38,7 +38,11 @@ class EcoliGrowthResult:
     hours_to_target_od: float
     formatted_time: str
     target_cells_per_ml: float
-    warnings: List[str]
+    warnings: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if isinstance(self.warnings, (list, set)):
+            object.__setattr__(self, "warnings", tuple(self.warnings))
 
 @dataclass(frozen=True)
 class PlasmidYieldResult:

@@ -320,15 +320,32 @@ def insert_subsequence(
             cloning_history=history,
         )
     else:
-        # Origin-spanning replacement
+        # Origin-spanning replacement: retain annotations inside [r_end + 1 .. index_1based - 1]
         new_seq = clean_ins + plasmid.sequence[r_end : index_1based - 1]
+        new_L = len(new_seq)
+        kept_features: List[PlasmidFeature] = []
+        for f in plasmid.features:
+            if f.start > r_end and f.end < index_1based:
+                shift = ins_len - r_end
+                kept_features.append(
+                    PlasmidFeature(
+                        f.name,
+                        f.feature_type,
+                        f.start + shift,
+                        f.end + shift,
+                        f.strand,
+                        f.color,
+                        f.notes,
+                        new_L,
+                    )
+                )
         history = plasmid.cloning_history + (f"Replaced origin-spanning region {index_1based}..{r_end} with {ins_len} bp",)
         return PlasmidRecord(
             id=plasmid.id,
             name=plasmid.name,
             sequence=new_seq,
             topology=plasmid.topology,
-            features=(),
+            features=tuple(kept_features),
             description=plasmid.description,
             cloning_history=history,
         )

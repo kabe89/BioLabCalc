@@ -302,23 +302,42 @@ BUFFER_CATALOG: Dict[str, Dict[str, Any]] = {
     }
 }
 
+def get_effective_buffer_catalog(txt_path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Return BUFFER_CATALOG merged with any user-edited recipes from buffer_recipes.txt."""
+    from .buffer_txt import load_buffer_overrides_from_txt
+
+    merged: Dict[str, Dict[str, Any]] = dict(BUFFER_CATALOG)
+    _, txt_recipes = load_buffer_overrides_from_txt(txt_path)
+    for k, rec in txt_recipes.items():
+        merged[k] = rec
+    return merged
+
+
 def calculate_buffer_recipe(
     buffer_key: str,
     target_volume_ml: float = 1000.0,
+    txt_path: Optional[str] = None,
 ) -> BufferRecipeResult:
     """Calculate scaled chemical masses and stock volumes to prepare any laboratory buffer."""
     if target_volume_ml <= 0:
         raise ValueError("Target volume must be positive.")
 
+    catalog = get_effective_buffer_catalog(txt_path=txt_path)
     b_key = buffer_key.upper().replace("-", "_").replace(" ", "_")
     matched = None
-    for k, v in BUFFER_CATALOG.items():
-        if k == b_key or b_key in k:
+    for k, v in catalog.items():
+        if k == b_key:
             matched = (k, v)
             break
+    if not matched:
+        for k, v in catalog.items():
+            name_norm = str(v.get("name", "")).upper().replace("-", "_").replace(" ", "_")
+            if b_key in k or b_key == name_norm or b_key in name_norm:
+                matched = (k, v)
+                break
 
     if not matched:
-        available = list(BUFFER_CATALOG.keys())
+        available = list(catalog.keys())
         raise KeyError(f"Buffer '{buffer_key}' not found. Available: {available}")
 
     k_id, data = matched
@@ -908,7 +927,7 @@ class CustomBufferBuilder:
 
 def save_custom_buffer_to_disk(builder: CustomBufferBuilder, filepath: Optional[str] = None) -> str:
     """Save a custom buffer definition to JSON disk storage with atomic replacement."""
-    path = filepath or CUSTOM_BUFFERS_PATH
+    path = filepath or get_custom_buffers_path()
     dir_name = os.path.dirname(os.path.abspath(path))
     if dir_name and not os.path.exists(dir_name):
         os.makedirs(dir_name, exist_ok=True)
@@ -946,7 +965,7 @@ def save_custom_buffer_to_disk(builder: CustomBufferBuilder, filepath: Optional[
 
 def load_custom_buffers_from_disk(filepath: Optional[str] = None) -> List[CustomBufferBuilder]:
     """Load and register all persistent custom buffers from disk into the runtime BUFFER_CATALOG."""
-    path = filepath or CUSTOM_BUFFERS_PATH
+    path = filepath or get_custom_buffers_path()
     if not os.path.exists(path):
         return []
 
@@ -969,7 +988,7 @@ def load_custom_buffers_from_disk(filepath: Optional[str] = None) -> List[Custom
 
 def list_custom_buffers(filepath: Optional[str] = None) -> List[str]:
     """Return a list of all registered custom buffer names."""
-    path = filepath or CUSTOM_BUFFERS_PATH
+    path = filepath or get_custom_buffers_path()
     if not os.path.exists(path):
         return []
     try:
@@ -983,7 +1002,7 @@ def list_custom_buffers(filepath: Optional[str] = None) -> List[str]:
 def delete_custom_buffer(name_or_key: str, filepath: Optional[str] = None) -> bool:
     """Delete a custom buffer from disk storage and runtime catalog with atomic replacement."""
     key = name_or_key.upper().replace("-", "_").replace(" ", "_")
-    path = filepath or CUSTOM_BUFFERS_PATH
+    path = filepath or get_custom_buffers_path()
     if not os.path.exists(path):
         return False
 
@@ -1218,40 +1237,13 @@ _KSP_DATABASE = {
 
 
 def _solve_linear_system(A: List[List[float]], b: List[float]) -> List[float]:
-    """Pure-Python Gaussian elimination with partial pivoting."""
-    n = len(b)
-    # Augmented matrix
-    M = [A[i][:] + [b[i]] for i in range(n)]
+    """Delegate Gaussian elimination to shared dose_response solver with zero fallback."""
+    from .dose_response import _solve_linear_system as _shared_solve
 
-    for i in range(n):
-        # Pivot
-        max_row = i
-        max_val = abs(M[i][i])
-        for k in range(i + 1, n):
-            if abs(M[k][i]) > max_val:
-                max_val = abs(M[k][i])
-                max_row = k
-        if max_row != i:
-            M[i], M[max_row] = M[max_row], M[i]
-
-        pivot = M[i][i]
-        if abs(pivot) < 1e-15:
-            continue
-
-        for k in range(i + 1, n):
-            factor = M[k][i] / pivot
-            for j in range(i, n + 1):
-                M[k][j] -= factor * M[i][j]
-
-    # Back substitution
-    x = [0.0] * n
-    for i in range(n - 1, -1, -1):
-        if abs(M[i][i]) < 1e-15:
-            x[i] = 0.0
-            continue
-        s = sum(M[i][j] * x[j] for j in range(i + 1, n))
-        x[i] = (M[i][n] - s) / M[i][i]
-    return x
+    sol = _shared_solve(A, b)
+    if sol is None:
+        return [0.0] * len(b)
+    return sol
 
 
 def solve_buffer_equilibrium(
@@ -1293,10 +1285,18 @@ def solve_buffer_equilibrium(
                 comp_map[item.name.strip().lower()] = item.total_conc_m
             elif isinstance(item, dict):
                 k = item.get("name") or item.get("id")
-                v = item.get("conc_m") or item.get("conc_mm") or item.get("conc") or item.get("total_conc_m")
-                if k and v is not None:
-                    conc = float(v) * (1e-3 if "mm" in str(item).lower() and "m" not in str(item).lower() else 1.0)
-                    comp_map[str(k).strip().lower()] = conc
+                conc_val: Optional[float] = None
+                if "conc_mm" in item and item["conc_mm"] is not None:
+                    conc_val = float(item["conc_mm"]) * 1e-3
+                elif "conc_m" in item and item["conc_m"] is not None:
+                    conc_val = float(item["conc_m"])
+                elif "total_conc_m" in item and item["total_conc_m"] is not None:
+                    conc_val = float(item["total_conc_m"])
+                elif "conc" in item and item["conc"] is not None:
+                    raw_v = item["conc"]
+                    conc_val = _parse_conc_string(raw_v) if isinstance(raw_v, str) else float(raw_v)
+                if k and conc_val is not None:
+                    comp_map[str(k).strip().lower()] = conc_val
             elif isinstance(item, str) and "=" in item:
                 k, v = item.split("=", 1)
                 comp_map[k.strip().lower()] = _parse_conc_string(v.strip())

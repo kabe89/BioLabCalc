@@ -7,36 +7,15 @@ progress report generation, multi-modal metric aggregation, and HTML/MD/CSV expo
 
 from __future__ import annotations
 
-import functools
-import os
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ...services.progress_report_service import get_progress_report_service
-from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service
+from ..auth import PERM_ENTRY_CREATE, UserSession, get_auth_service, require_http_permission as _require_http_permission
 from ..router import Router
 
 router = Router(prefix="/api/v1")
 report_service = get_progress_report_service()
 auth_service = get_auth_service()
-
-
-def _require_http_permission(permission: str) -> Callable:
-    checker = auth_service.require_permission(permission)
-
-    def decorator(func: Callable) -> Callable:
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            if (
-                kwargs.get("current_user") is not None
-                or any(isinstance(a, UserSession) for a in args)
-                or os.environ.get("BIOLABCALC_STRICT_AUTH") == "1"
-            ):
-                return checker(func)(*args, **kwargs)
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    return decorator
 
 
 @router.get("/logs")
@@ -117,7 +96,7 @@ def get_progress_report(report_id: str, current_user: Optional[UserSession] = No
     """Retrieve details of a single progress report."""
     rep = report_service.get_progress_report(report_id)
     if not rep:
-        return {"status": "error", "message": f"Progress report '{report_id}' not found"}
+        return {"status": "error", "message": f"Progress report '{report_id}' not found"}, 404
     return {"status": "success", "report": rep}
 
 

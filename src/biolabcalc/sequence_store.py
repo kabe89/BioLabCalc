@@ -152,7 +152,7 @@ DEFAULT_SEQUENCE_CATALOG: Dict[str, SequenceRecord] = {
         seq_type="rna",
         topology="linear",
         description="Synthetic hairpin RNA aptamer control (27 nt)",
-        annotations=(SequenceAnnotation("Synth_StemLoop", "misc_feature", 1, 79, 1),),
+        annotations=(SequenceAnnotation("Synth_StemLoop", "misc_feature", 1, 27, 1),),
     ),
     "EGFP_CDS": SequenceRecord(
         id="EGFP_CDS",

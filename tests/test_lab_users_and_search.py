@@ -89,7 +89,7 @@ class TestLabUsersAndSearch(unittest.TestCase):
             u.full_name = "Other"  # type: ignore[misc]
 
     def test_sqlite_lab_users_crud_and_resolve_by_initials(self) -> None:
-        researcher_alpha = upsert_user(
+        alpha = upsert_user(
             LabUser(user_id="researcher_alpha", full_name="Researcher Alpha", initials="RA", role="PhD"),
             db_path=self.db_path,
         )
@@ -97,7 +97,7 @@ class TestLabUsersAndSearch(unittest.TestCase):
             LabUser(user_id="jane_doe", full_name="Jane Doe", initials="JD", role="Postdoc"),
             db_path=self.db_path,
         )
-        self.assertEqual(get_user("RA", db_path=self.db_path).user_id, researcher_alpha.user_id)
+        self.assertEqual(get_user("RA", db_path=self.db_path).user_id, alpha.user_id)
         self.assertEqual(get_user("Jane Doe", db_path=self.db_path).user_id, jane.user_id)
         self.assertEqual(len(resolve_users("RA", db_path=self.db_path)), 1)
         self.assertEqual(len(list_users(db_path=self.db_path)), 2)
@@ -445,7 +445,7 @@ class TestLabUsersAndSearch(unittest.TestCase):
         who = _run_cli_json(["user", "whoami", "--db", self.db_path, "--config", self.cfg_path, "--json"])
         self.assertEqual(who["user"]["initials"], "RA")
 
-        # Add a tube without specifying --owner -> automatically inherits KL!
+        # Add a tube without specifying --owner -> automatically inherits RA!
         added = _run_cli_json(
             [
                 "tube",
@@ -687,6 +687,58 @@ class TestLabUsersAndSearch(unittest.TestCase):
             self.assertEqual(ws.cell(row=4, column=comm_c).value, "Yes")
         finally:
             wb.close()
+
+    def test_search_finds_tubes_for_linked_protein_and_coding_dna_sequences(self) -> None:
+        from biolabcalc.resource_registry import ProteinEntry
+
+        reg = LabResourceRegistry(self.db_path)
+        reg.init_db()
+        reg.upsert_protein(
+            ProteinEntry(
+                name="T7 RNA Polymerase",
+                alt_names=("T7RNAP", "pET-28a-T7RNAP"),
+                protein_type="Enzyme",
+                sequence="MNTINIAKNDFSDIELAAIPFNTLADHYGERLAREQLALEHESYEMGEARFRKMFERQLK",
+                notes="Bacteriophage T7 DNA-dependent RNA polymerase",
+            )
+        )
+        inv = TubeInventory()
+        inv = inv.add_box(FreezerBoxSpec.from_slot_count(box_label="Enzymes", freezer_name="-80C", slots=45, box_id="BOX-HALF"))
+        inv = inv.add_tube(
+            TubeRecord(
+                tube_id="TUBE-PROT-SEQ",
+                sample_name="Purified Aliquot #7",
+                sample_type="Protein",
+                box_id="BOX-HALF",
+                box_label="Enzymes",
+                slot="A1",
+                volume_ul=50.0,
+                sequence="MNTINIAKNDFSDIELAAIPFNTLADHYGERLAREQLALEHESYEMGEARFRKMFERQLK",
+            )
+        )
+        inv = inv.add_tube(
+            TubeRecord(
+                tube_id="TUBE-PLASMID-ORF",
+                sample_name="Expression Construct Stock",
+                sample_type="Plasmid",
+                box_id="BOX-HALF",
+                box_label="Enzymes",
+                slot="A2",
+                volume_ul=40.0,
+                # Coding DNA translating directly to MNTINIAKNDFSDIEL...
+                sequence="ATGAACACGATTAACATCGCTAAGAACGACTTCTCTGACATCGAACTGGCAGCTATCCCGTTCAACACTCTGGCTGACCAT",
+            )
+        )
+
+        # Unified search for "T7 RNA polymerase" finds both linked tubes + registry protein
+        hits = search_lab_inventory(query="T7 RNA polymerase", inventory=inv, registry=reg)
+        hit_tube_ids = {h["id"] for h in hits if h["entity_type"] == "tube"}
+        self.assertIn("TUBE-PROT-SEQ", hit_tube_ids)
+        self.assertIn("TUBE-PLASMID-ORF", hit_tube_ids)
+
+        # TubeInventory.filter_tubes with registry finds both tubes too
+        filtered = inv.filter_tubes(query="T7 RNA polymerase", registry=reg)
+        self.assertEqual({t.tube_id for t in filtered}, {"TUBE-PROT-SEQ", "TUBE-PLASMID-ORF"})
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .plasmid import PlasmidRecord, get_plasmid
 from .plasmid_engineering import EngineeredPlasmidResult, engineer_plasmid
-from .restriction_engine import RestrictionDigestPrediction, predict_restriction_digest
+from .restriction_engine import FrozenDict, RestrictionDigestPrediction, predict_restriction_digest
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +105,11 @@ class RedoMsg(Msg):
 class Cmd:
     """Declarative command describing side effects or notifications."""
     action: str = "none"
-    payload: Dict[str, Any] = field(default_factory=dict)
+    payload: Dict[str, Any] = field(default_factory=FrozenDict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.payload, FrozenDict):
+            object.__setattr__(self, "payload", FrozenDict(self.payload or {}))
 
 
 # ---------------------------------------------------------------------------

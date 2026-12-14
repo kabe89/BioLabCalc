@@ -84,6 +84,9 @@ logs/
 .biolabcalc_data/**
 .biolabcalc_eln/
 .biolabcalc_eln/**
+.biolabcalc_inventory.json
+freezer_sheets/
+General_Reagents/
 .ollama/
 .ollama/**
 .wiki_clone/

@@ -298,19 +298,24 @@ class LocalStorageBackend(StorageBackend):
         metadata.storage_path = str(blob_path)
         metadata.backend = "local"
 
-        # Deduplication check: if file exists and size matches, write metadata only if needed
+        # Deduplication check: verify both size and SHA-256 hash on disk before skipping write
         if blob_path.exists() and blob_path.stat().st_size == len(data):
-            if not meta_path.exists():
-                temp_dir = self._get_shard_dir(sha256)
-                with tempfile.NamedTemporaryFile(
-                    dir=temp_dir, delete=False, mode="w", encoding="utf-8", prefix=".tmp_meta_", suffix=".json"
-                ) as tf:
-                    json.dump(metadata.to_dict(), tf, indent=2)
-                    tf.flush()
-                    os.fsync(tf.fileno())
-                    temp_meta = tf.name
-                os.replace(temp_meta, str(meta_path))
-            return metadata
+            try:
+                existing_digest = hashlib.sha256(blob_path.read_bytes()).hexdigest()
+            except OSError:
+                existing_digest = ""
+            if existing_digest == sha256:
+                if not meta_path.exists():
+                    temp_dir = self._get_shard_dir(sha256)
+                    with tempfile.NamedTemporaryFile(
+                        dir=temp_dir, delete=False, mode="w", encoding="utf-8", prefix=".tmp_meta_", suffix=".json"
+                    ) as tf:
+                        json.dump(metadata.to_dict(), tf, indent=2)
+                        tf.flush()
+                        os.fsync(tf.fileno())
+                        temp_meta = tf.name
+                    os.replace(temp_meta, str(meta_path))
+                return metadata
 
         # Atomic write to temporary file first, then replace
         temp_dir = self._get_shard_dir(sha256)

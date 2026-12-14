@@ -228,7 +228,7 @@ def load_plugin_module(record: PluginRecord) -> Optional[Any]:
             return None
 
     elif record.source == "local_file":
-        if not record.path_or_module or "\n" in record.path_or_module or len(record.path_or_module) >= 255:
+        if not record.path_or_module or "\n" in record.path_or_module or "\r" in record.path_or_module:
             return None
         try:
             target_path = Path(record.path_or_module)

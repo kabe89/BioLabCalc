@@ -14,7 +14,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from .molecular_weight import calculate_dna_mw, calculate_protein_mw, calculate_rna_mw
+from .molecular_weight import (
+    calculate_dna_mw,
+    calculate_protein_mw,
+    calculate_rna_mw,
+    estimate_mw_from_length,
+    get_nanodrop_a260_factor,
+)
 from .resource_registry import (
     COMMON_REAGENT_ACRONYMS,
     LabResourceRegistry,
@@ -28,7 +34,99 @@ from .resource_registry import (
     ReagentComponent,
     parse_aliases,
 )
-from .seq_utils import clean_sequence
+from .seq_utils import clean_sequence, reverse_complement, translate_dna
+
+_LAB_SEARCH_SYNONYMS: Tuple[Tuple[str, str], ...] = (
+    ("rna polymerase", "rnap"),
+    ("dna polymerase", "dnap"),
+)
+
+
+def expand_lab_search_variants(query: str) -> Tuple[str, ...]:
+    """Expand a search query into normalized lowercase forms including common enzyme/reagent shorthand."""
+    q_low = re.sub(r"\s+", " ", (query or "").strip().lower())
+    if not q_low:
+        return ()
+    variants: List[str] = [q_low]
+    for long_form, short_form in _LAB_SEARCH_SYNONYMS:
+        if long_form in q_low:
+            v = re.sub(r"\s+", " ", q_low.replace(long_form, short_form)).strip()
+            if v and v not in variants:
+                variants.append(v)
+        if short_form in q_low:
+            v = re.sub(
+                r"(?<![a-z])" + re.escape(short_form) + r"\b|\b" + re.escape(short_form) + r"\b",
+                " " + long_form + " ",
+                q_low,
+            )
+            v = re.sub(r"\s+", " ", v).strip()
+            if v and v not in variants:
+                variants.append(v)
+    return tuple(variants)
+
+
+def text_matches_lab_query(query: str, haystack: str) -> bool:
+    """Match a lab search query using substring, compact alphanumeric form, all-tokens, or enzyme shorthand."""
+    if not query or not query.strip():
+        return True
+    hay_low = (haystack or "").lower()
+    if not hay_low:
+        return False
+    hay_compact = re.sub(r"[^a-z0-9]+", "", hay_low)
+    variants = expand_lab_search_variants(query)
+    for var in variants:
+        if var in hay_low:
+            return True
+        var_compact = re.sub(r"[^a-z0-9]+", "", var)
+        if len(var_compact) >= 4 and var_compact in hay_compact:
+            return True
+        tokens = re.findall(r"[a-z0-9]+", var)
+        if tokens and all(
+            (tok in hay_low) or (len(tok) >= 4 and tok in hay_compact)
+            for tok in tokens
+        ):
+            return True
+    return False
+
+
+def sequence_links_match(
+    seq_a: Optional[str],
+    seq_b: Optional[str],
+    min_overlap: int = 12,
+) -> bool:
+    """Check whether two biological sequences match directly, by substring, or via 6-frame translation."""
+    a = clean_sequence(seq_a or "").upper()
+    b = clean_sequence(seq_b or "").upper()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long_s = (a, b) if len(a) <= len(b) else (b, a)
+    if len(short) >= min_overlap and short in long_s:
+        return True
+
+    nt_chars = set("ATGCUN")
+    a_is_nt = set(a).issubset(nt_chars) and len(a) >= 30
+    b_is_nt = set(b).issubset(nt_chars) and len(b) >= 30
+    if a_is_nt == b_is_nt:
+        return False
+
+    nt_seq, aa_seq = (a, b) if a_is_nt else (b, a)
+    if len(aa_seq) < 10:
+        return False
+    dna = nt_seq.replace("U", "T")
+    min_aa = min(len(aa_seq), 12)
+    aa_probe = aa_seq[:min_aa]
+    for strand in (dna, reverse_complement(dna)):
+        for frame in (0, 1, 2):
+            sub_nt = strand[frame:]
+            usable = len(sub_nt) - (len(sub_nt) % 3)
+            if usable < min_aa * 3:
+                continue
+            translated = translate_dna(sub_nt[:usable], to_stop=False)
+            if aa_probe in translated or translated[:min_aa] in aa_seq:
+                return True
+    return False
 
 
 VALID_SAMPLE_TYPES: Tuple[str, ...] = (
@@ -78,6 +176,7 @@ VALID_CONCENTRATION_UNITS: Tuple[str, ...] = (
     "U/uL",
     "U/mL",
     "Units",
+    "A260",
     "OD600",
     "CFU/mL",
     "copies/uL",
@@ -241,6 +340,8 @@ def _normalize_conc_unit(raw: Optional[str], acronym_spec: Optional[Dict[str, An
         "u/ul": "U/uL",
         "u/ml": "U/mL",
         "units": "Units",
+        "a260": "A260",
+        "od260": "A260",
         "od600": "OD600",
         "cfu/ml": "CFU/mL",
         "copies/ul": "copies/uL",
@@ -254,6 +355,33 @@ def _normalize_conc_unit(raw: Optional[str], acronym_spec: Optional[Dict[str, An
     return u
 
 
+_FRACTION_PATTERNS: Tuple[Tuple[str, str], ...] = (
+    (r"\b(?:flow[-\s_]*through|flowthrough|ft)\b", "Flow-Through"),
+    (r"\bunbound\b", "Unbound"),
+    (r"\belut(?:ion|e|ed)?\b", "Elution"),
+    (r"\bwash(?:es)?\b", "Wash"),
+    (r"\bbound\b", "Bound"),
+    (r"\binput\b", "Input"),
+)
+
+
+def extract_cycle_and_fraction(name: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """Extract SELEX/purification cycle (e.g. 'R5') and fraction point (e.g. 'Elution', 'Flow-Through')."""
+    text = _sanitize_nullable_text(name)
+    if not text:
+        return None, None
+    cyc: Optional[str] = None
+    m_cyc = re.search(r"(?<![A-Za-z0-9])(?:R|Round\s*|Cycle\s*|C)(\d{1,3})(?![A-Za-z0-9])", text, flags=re.IGNORECASE)
+    if m_cyc:
+        cyc = f"R{int(m_cyc.group(1))}"
+    frac: Optional[str] = None
+    for pat, label in _FRACTION_PATTERNS:
+        if re.search(pat, text, flags=re.IGNORECASE):
+            frac = label
+            break
+    return cyc, frac
+
+
 def parse_reagent_shorthand(text: str) -> Dict[str, Any]:
     """Parse human lab shorthand such as '10% APS', '0.5 M EDTA pH 8.0', or '6X Loading Dye'."""
     raw = _sanitize_nullable_text(text)
@@ -264,6 +392,8 @@ def parse_reagent_shorthand(text: str) -> Dict[str, Any]:
             "conc_unit": None,
             "ph": None,
             "acronym_hit": None,
+            "cycle_number": None,
+            "fraction_point": None,
         }
 
     ph_val: Optional[float] = None
@@ -279,7 +409,7 @@ def parse_reagent_shorthand(text: str) -> Dict[str, Any]:
 
     # Check leading concentration + unit pattern
     m = re.match(
-        r"^\s*(\d+(?:\.\d+)?)\s*(%\s*(?:w/v|v/v|w/w)|%|X|x|mM|uM|µM|nM|pM|M|ng/uL|ng/µL|ug/uL|µg/uL|ug/mL|µg/mL|mg/mL|g/L|U/uL|U/µL|U/mL|Units)(?=\s|$)\s*(.+)$",
+        r"^\s*(\d+(?:\.\d+)?)\s*(%\s*(?:w/v|v/v|w/w)|%|X|x|mM|uM|µM|nM|pM|M|ng/uL|ng/µL|ug/uL|µg/uL|ug/mL|µg/mL|mg/mL|g/L|U/uL|U/µL|U/mL|Units|A260|OD260)(?=\s|$)\s*(.+)$",
         working,
         flags=re.IGNORECASE,
     )
@@ -300,12 +430,16 @@ def parse_reagent_shorthand(text: str) -> Dict[str, Any]:
     if ph_val is None and acronym_hit is not None and acronym_hit.get("ph") is not None:
         ph_val = float(acronym_hit["ph"])
 
+    cyc_num, frac_pt = extract_cycle_and_fraction(raw)
+
     return {
         "clean_name": clean_name,
         "conc_value": conc_val,
         "conc_unit": conc_unit,
         "ph": ph_val,
         "acronym_hit": acronym_hit,
+        "cycle_number": cyc_num,
+        "fraction_point": frac_pt,
     }
 
 
@@ -332,6 +466,120 @@ def _ul_to_unit(volume_ul: Optional[float], unit: str = "uL") -> Optional[float]
     if u == "mL":
         return round(float(volume_ul) / 1000.0, 6)
     return round(float(volume_ul) / 1_000_000.0, 6)
+
+
+BOX_LAYOUT_PRESETS: Dict[str, Tuple[str, int, int]] = {
+    "5x5": ("5x5", 5, 5),
+    "8x8": ("8x8", 8, 8),
+    "9x9": ("9x9", 9, 9),
+    "10x10": ("10x10", 10, 10),
+    # Half boxes
+    "5x9": ("5x9", 5, 9),
+    "9x5": ("9x5", 9, 5),
+    "5x10": ("5x10", 5, 10),
+    "10x5": ("10x5", 10, 5),
+    "4x9": ("4x9", 4, 9),
+    "9x4": ("9x4", 9, 4),
+    "half": ("5x9", 5, 9),
+    "half_box": ("5x9", 5, 9),
+    "half-box": ("5x9", 5, 9),
+    "halfbox": ("5x9", 5, 9),
+    "half_9x9": ("5x9", 5, 9),
+    "half_10x10": ("5x10", 5, 10),
+    # Trays and multi-well plates
+    "tray": ("4x6", 4, 6),
+    "6-well": ("2x3", 2, 3),
+    "6_well": ("2x3", 2, 3),
+    "12-well": ("3x4", 3, 4),
+    "12_well": ("3x4", 3, 4),
+    "24-well": ("4x6", 4, 6),
+    "24_well": ("4x6", 4, 6),
+    "24-tray": ("4x6", 4, 6),
+    "24_tray": ("4x6", 4, 6),
+    "4x6": ("4x6", 4, 6),
+    "48-well": ("6x8", 6, 8),
+    "48_well": ("6x8", 6, 8),
+    "48-tray": ("6x8", 6, 8),
+    "48_tray": ("6x8", 6, 8),
+    "6x8": ("6x8", 6, 8),
+    "96-well": ("8x12", 8, 12),
+    "96_well": ("8x12", 8, 12),
+    "96-tray": ("8x12", 8, 12),
+    "96_tray": ("8x12", 8, 12),
+    "8x12": ("8x12", 8, 12),
+    "384-well": ("16x24", 16, 24),
+    "384_well": ("16x24", 16, 24),
+    "384-tray": ("16x24", 16, 24),
+    "384_tray": ("16x24", 16, 24),
+    "16x24": ("16x24", 16, 24),
+}
+
+SLOT_CAPACITY_PRESETS: Dict[int, Tuple[str, int, int]] = {
+    6: ("2x3", 2, 3),
+    12: ("3x4", 3, 4),
+    24: ("4x6", 4, 6),
+    25: ("5x5", 5, 5),
+    36: ("4x9", 4, 9),
+    45: ("5x9", 5, 9),
+    48: ("6x8", 6, 8),
+    50: ("5x10", 5, 10),
+    64: ("8x8", 8, 8),
+    81: ("9x9", 9, 9),
+    96: ("8x12", 8, 12),
+    100: ("10x10", 10, 10),
+    384: ("16x24", 16, 24),
+}
+
+_CONTAINER_BOX_TYPES = frozenset({"general_reagents", "shelf", "fridge", "cabinet"})
+
+
+def resolve_box_dimensions(
+    box_type: Optional[str] = None,
+    rows: Optional[int] = None,
+    cols: Optional[int] = None,
+    slots: Optional[int] = None,
+) -> Tuple[str, int, int]:
+    """Resolve standard boxes, half-boxes, trays, or explicit RxC layouts into (box_type, rows, cols)."""
+    b_raw = (_sanitize_nullable_text(box_type) or "").lower().replace(" ", "_")
+    r_val = int(rows) if rows is not None else None
+    c_val = int(cols) if cols is not None else None
+
+    if b_raw in _CONTAINER_BOX_TYPES:
+        return b_raw, max(1, r_val or 10), max(1, c_val or 10)
+
+    if b_raw:
+        if b_raw in BOX_LAYOUT_PRESETS:
+            norm_t, pr, pc = BOX_LAYOUT_PRESETS[b_raw]
+            eff_r = pr if (r_val is None or (r_val, c_val) == (9, 9) and (pr, pc) != (9, 9)) else r_val
+            eff_c = pc if (c_val is None or (r_val, c_val) == (9, 9) and (pr, pc) != (9, 9)) else c_val
+            return norm_t, eff_r, eff_c
+        m = re.match(r"^(\d+)x(\d+)$", b_raw)
+        if m:
+            mr, mc = int(m.group(1)), int(m.group(2))
+            if not (1 <= mr <= 26) or mc < 1:
+                raise ValueError(f"Unsupported grid dimensions {box_type!r}; rows must be 1..26 and cols >= 1")
+            eff_r = mr if (r_val is None or (r_val, c_val) == (9, 9) and (mr, mc) != (9, 9)) else r_val
+            eff_c = mc if (c_val is None or (r_val, c_val) == (9, 9) and (mr, mc) != (9, 9)) else c_val
+            return f"{eff_r}x{eff_c}", eff_r, eff_c
+
+    if r_val is not None and c_val is not None and (r_val, c_val) != (9, 9):
+        if not (1 <= r_val <= 26) or c_val < 1:
+            raise ValueError("rows must be 1..26 and cols must be >= 1")
+        return (b_raw or f"{r_val}x{c_val}"), r_val, c_val
+
+    if slots is not None:
+        s_int = int(slots)
+        if s_int in SLOT_CAPACITY_PRESETS:
+            return SLOT_CAPACITY_PRESETS[s_int]
+        side = max(1, min(26, int(math.ceil(math.sqrt(max(1, s_int))))))
+        cols_auto = max(1, int(math.ceil(s_int / side)))
+        return f"{side}x{cols_auto}", side, cols_auto
+
+    final_r = r_val if r_val is not None else 9
+    final_c = c_val if c_val is not None else 9
+    if not (1 <= final_r <= 26) or final_c < 1:
+        raise ValueError("rows must be 1..26 and cols must be >= 1")
+    return (b_raw or f"{final_r}x{final_c}"), final_r, final_c
 
 
 # ---------------------------------------------------------------------------
@@ -365,13 +613,12 @@ class FreezerBoxSpec:
             raise ValueError("FreezerBoxSpec.box_label is required")
         if not fname:
             raise ValueError("FreezerBoxSpec.freezer_name is required")
-        btype = (_sanitize_nullable_text(self.box_type) or "9x9").lower()
-        rows = int(self.rows)
-        cols = int(self.cols)
-        if btype == "10x10" and (rows, cols) == (9, 9):
-            rows, cols = 10, 10
-        if rows <= 0 or cols <= 0:
-            raise ValueError("rows and cols must be positive integers")
+        btype_raw = _sanitize_nullable_text(self.box_type) or "9x9"
+        rows_raw = int(self.rows)
+        cols_raw = int(self.cols)
+        btype, rows, cols = resolve_box_dimensions(box_type=btype_raw, rows=rows_raw, cols=cols_raw)
+        if rows <= 0 or cols <= 0 or rows > 26:
+            raise ValueError("rows must be 1..26 and cols must be a positive integer")
 
         object.__setattr__(self, "box_id", bid)
         object.__setattr__(self, "box_label", blabel)
@@ -407,19 +654,7 @@ class FreezerBoxSpec:
         default_owner_id: Optional[str] = None,
         default_communal: bool = False,
     ) -> "FreezerBoxSpec":
-        if box_type and box_type.lower() in ("general_reagents", "shelf", "fridge", "cabinet"):
-            rows, cols = 10, 10
-            btype = box_type.lower()
-        elif int(slots) == 100:
-            rows, cols = 10, 10
-            btype = box_type or "10x10"
-        elif int(slots) == 81:
-            rows, cols = 9, 9
-            btype = box_type or "9x9"
-        else:
-            side = max(1, int(math.ceil(math.sqrt(int(slots)))))
-            rows, cols = side, side
-            btype = box_type or f"{rows}x{cols}"
+        btype, rows, cols = resolve_box_dimensions(box_type=box_type, slots=int(slots) if box_type is None else int(slots))
         return cls(
             box_id=box_id or f"box_{re.sub(r'[^A-Za-z0-9]+', '_', box_label.lower()).strip('_')}",
             box_label=box_label,
@@ -674,8 +909,8 @@ class TubeRecord:
             return "Est. Length"
         return "Unknown"
 
-    @property
-    def effective_mw_da(self) -> Optional[float]:
+    def calculate_effective_mw_da(self, method: Optional[str] = None) -> Optional[float]:
+        """Compute effective MW (Da) from manual overrides, sequence, catalog, or length."""
         if self.mw_da is not None and self.mw_da > 0:
             return float(self.mw_da)
         if self.molecular_weight_kda is not None and self.molecular_weight_kda > 0:
@@ -694,11 +929,57 @@ class TubeRecord:
                 if spec is not None and spec.get("mw_da") is not None:
                     return float(spec["mw_da"])
         if self.length_bp is not None and self.length_bp > 0:
-            stype = (self.sample_type or "").lower()
-            if "rna" in stype:
-                return round(float(self.length_bp) * 330.0, 2)
-            return round(float(self.length_bp) * 650.0, 2)
+            return estimate_mw_from_length(self.length_bp, self.sample_type, method=method)
         return None
+
+    @property
+    def effective_mw_da(self) -> Optional[float]:
+        return self.calculate_effective_mw_da()
+
+    def _molar_conc_um(self) -> Optional[float]:
+        val = self.concentration_value
+        unit = self.concentration_unit
+        if val is None or not unit:
+            return None
+        factors = {"m": 1e6, "mm": 1e3, "um": 1.0, "nm": 1e-3, "pm": 1e-6}
+        factor = factors.get(unit.lower())
+        return float(val) * factor if factor is not None else None
+
+    def calculate_estimated_conc_ng_ul(self, method: Optional[str] = None) -> Optional[float]:
+        """Convert concentration (ng/uL, mg/mL, % w/v, A260, molarity, or mass/vol) to ng/uL."""
+        val = self.concentration_value
+        unit = self.concentration_unit
+        if val is None or not unit:
+            return None
+        u_low = unit.lower()
+        mass_conc_factors = {
+            "ng/ul": 1.0,
+            "ug/ml": 1.0,
+            "ug/ul": 1000.0,
+            "mg/ml": 1000.0,
+            "g/l": 1000.0,
+            "%": 10000.0,
+            "% w/v": 10000.0,
+        }
+        if u_low in mass_conc_factors:
+            return round(float(val) * mass_conc_factors[u_low], 4)
+        if u_low in ("a260", "od260"):
+            return round(float(val) * get_nanodrop_a260_factor(self.sample_type), 4)
+        molar_um = self._molar_conc_um()
+        if molar_um is not None:
+            mw = self.calculate_effective_mw_da(method=method)
+            if mw is not None and mw > 0:
+                return round((molar_um * mw) / 1000.0, 4)
+            return None
+        if self.volume_ul is not None and self.volume_ul > 0:
+            abs_ng_factors = {"ng": 1.0, "ug": 1000.0, "mg": 1e6, "g": 1e9}
+            if u_low in abs_ng_factors:
+                return round((float(val) * abs_ng_factors[u_low]) / float(self.volume_ul), 4)
+        return None
+
+    @property
+    def estimated_conc_ng_ul(self) -> Optional[float]:
+        return self.calculate_estimated_conc_ng_ul()
 
     @property
     def total_amount_mg(self) -> Optional[float]:
@@ -707,50 +988,16 @@ class TubeRecord:
         if val is None or not unit:
             return None
         u_low = unit.lower()
-        if u_low == "mg":
-            return round(val, 6)
-        if u_low == "g":
-            return round(val * 1000.0, 6)
-        if u_low == "ug":
-            return round(val / 1000.0, 6)
-        if u_low == "ng":
-            return round(val / 1e6, 9)
-
+        abs_mg = {"mg": 1.0, "g": 1000.0, "ug": 1e-3, "ng": 1e-6}
+        if u_low in abs_mg:
+            res = float(val) * abs_mg[u_low]
+            return round(res, 9 if u_low == "ng" else 6)
         vol_ul = self.volume_ul
         if vol_ul is None:
             return None
-        vol_ml = vol_ul / 1000.0
-        vol_l = vol_ul / 1_000_000.0
-
-        if u_low in ("%", "% w/v"):
-            # 1% w/v = 10 mg/mL
-            return round(val * 10.0 * vol_ml, 6)
-        if u_low == "mg/ml":
-            return round(val * vol_ml, 6)
-        if u_low == "g/l":
-            return round(val * vol_ml, 6)
-        if u_low == "ug/ul":
-            return round(val * vol_ul / 1000.0, 6)
-        if u_low == "ug/ml":
-            return round((val * vol_ml) / 1000.0, 6)
-        if u_low == "ng/ul":
-            return round((val * vol_ul) / 1e6, 9)
-
-        mw = self.effective_mw_da
-        if mw is not None and mw > 0:
-            molar = None
-            if u_low == "m":
-                molar = val
-            elif u_low == "mm":
-                molar = val / 1000.0
-            elif u_low == "um":
-                molar = val / 1e6
-            elif u_low == "nm":
-                molar = val / 1e9
-            elif u_low == "pm":
-                molar = val / 1e12
-            if molar is not None:
-                return round(molar * vol_l * mw * 1000.0, 6)
+        conc_ng_ul = self.calculate_estimated_conc_ng_ul()
+        if conc_ng_ul is not None:
+            return round((conc_ng_ul * float(vol_ul)) / 1e6, 9 if u_low == "ng/ul" else 6)
         return None
 
     @property
@@ -769,51 +1016,48 @@ class TubeRecord:
             return None
         return round((self.volume_ul / 1000.0) * (self.concentration_value / 100.0), 6)
 
-    @property
-    def estimated_molarity_um(self) -> Optional[float]:
-        val = self.concentration_value
-        unit = self.concentration_unit
-        if val is None or not unit:
-            return None
-        u_low = unit.lower()
-        if u_low == "m":
-            return round(val * 1e6, 4)
-        if u_low == "mm":
-            return round(val * 1e3, 4)
-        if u_low == "um":
-            return round(val, 4)
-        if u_low == "nm":
-            return round(val / 1e3, 6)
-        if u_low == "pm":
-            return round(val / 1e6, 9)
-
-        mw = self.effective_mw_da
+    def calculate_estimated_molarity_um(self, method: Optional[str] = None) -> Optional[float]:
+        """Compute molarity in uM from direct molar units, mass/vol, or A260."""
+        molar_um = self._molar_conc_um()
+        if molar_um is not None:
+            u_low = (self.concentration_unit or "").lower()
+            digits = 9 if u_low == "pm" else (6 if u_low == "nm" else 4)
+            return round(molar_um, digits)
+        mw = self.calculate_effective_mw_da(method=method)
         if mw is None or mw <= 0:
             return None
+        conc_ng_ul = self.calculate_estimated_conc_ng_ul(method=method)
+        if conc_ng_ul is not None:
+            return round((conc_ng_ul / mw) * 1000.0, 4)
+        return None
 
-        mg_per_ml: Optional[float] = None
-        if u_low in ("%", "% w/v"):
-            mg_per_ml = val * 10.0
-        elif u_low in ("mg/ml", "g/l", "ug/ul"):
-            mg_per_ml = val
-        elif u_low == "ug/ml":
-            mg_per_ml = val / 1000.0
-        elif u_low == "ng/ul":
-            mg_per_ml = val / 1000.0
-        if mg_per_ml is not None:
-            return round((mg_per_ml / mw) * 1e6, 4)
+    @property
+    def estimated_molarity_um(self) -> Optional[float]:
+        return self.calculate_estimated_molarity_um()
+
+    def calculate_total_amount_pmol(self, method: Optional[str] = None) -> Optional[float]:
+        """Compute total molar amount in picomoles (pmol) across volume and concentration/MW."""
+        molar_um = self.calculate_estimated_molarity_um(method=method)
+        if molar_um is not None and self.volume_ul is not None:
+            return round(molar_um * self.volume_ul, 4)
+        ng = self.total_amount_ng
+        mw = self.calculate_effective_mw_da(method=method)
+        if ng is not None and mw is not None and mw > 0:
+            return round((ng / mw) * 1000.0, 4)
         return None
 
     @property
     def total_amount_pmol(self) -> Optional[float]:
-        molar_um = self.estimated_molarity_um
-        if molar_um is not None and self.volume_ul is not None:
-            return round(molar_um * self.volume_ul, 4)
-        ng = self.total_amount_ng
-        mw = self.effective_mw_da
-        if ng is not None and mw is not None and mw > 0:
-            return round((ng / mw) * 1000.0, 4)
-        return None
+        return self.calculate_total_amount_pmol()
+
+    def calculate_total_amount_nmol(self, method: Optional[str] = None) -> Optional[float]:
+        """Compute total molar amount in nanomoles (nmol)."""
+        pmol = self.calculate_total_amount_pmol(method=method)
+        return round(pmol / 1000.0, 6) if pmol is not None else None
+
+    @property
+    def total_amount_nmol(self) -> Optional[float]:
+        return self.calculate_total_amount_nmol()
 
     @property
     def total_activity_units(self) -> Optional[float]:
@@ -1255,9 +1499,10 @@ class TubeInventory:
         freezer_location: Optional[str] = None,
         status: Optional[str] = None,
         sequence_query: Optional[str] = None,
+        registry: Optional[LabResourceRegistry] = None,
     ) -> Tuple[TubeRecord, ...]:
-        """Search tubes across name, aliases, cycle, composition, custom fields, ref #, and sequence."""
-        q = (query or "").strip().lower()
+        """Search tubes across name, aliases, cycle, composition, custom fields, ref #, sequence, and linked registry entries."""
+        q = (query or "").strip()
         seq_q = clean_sequence(sequence_query).lower() if sequence_query else ""
         st_q = (sample_type or "").strip().lower()
         pt_q = (protein_type or "").strip().lower()
@@ -1266,6 +1511,45 @@ class TubeInventory:
         blab_q = (box_label or "").strip().lower()
         frz_q = (freezer_location or "").strip().lower()
         stat_q = (status or "").strip().lower()
+
+        catalog_items: List[Dict[str, Any]] = []
+        matched_cat_seqs: List[str] = []
+        matched_cat_names: set = set()
+        if registry is not None:
+            catalog_items = registry.search_catalog(query="", category=None, include_sequence_match=True)
+            for item in catalog_items:
+                item_hay = " ".join(
+                    str(p)
+                    for p in (
+                        item.get("name"),
+                        item.get("acronym"),
+                        " ".join(item.get("alt_names") or []),
+                        item.get("category"),
+                        item.get("protein_type"),
+                        item.get("notes"),
+                        item.get("reference_number"),
+                        item.get("sequence"),
+                    )
+                    if p
+                )
+                q_hit = (not q) or text_matches_lab_query(q, item_hay)
+                s_hit = (not seq_q) or (
+                    bool(item.get("sequence"))
+                    and (
+                        seq_q in clean_sequence(str(item["sequence"])).lower()
+                        or sequence_links_match(seq_q, str(item["sequence"]))
+                    )
+                )
+                if q_hit and s_hit and (q or seq_q):
+                    if item.get("name"):
+                        matched_cat_names.add(str(item["name"]).strip().lower())
+                    if item.get("acronym"):
+                        matched_cat_names.add(str(item["acronym"]).strip().lower())
+                    for al in item.get("alt_names") or []:
+                        if al:
+                            matched_cat_names.add(str(al).strip().lower())
+                    if item.get("sequence"):
+                        matched_cat_seqs.append(str(item["sequence"]))
 
         matched: List[TubeRecord] = []
         for t in self.tubes:
@@ -1283,8 +1567,49 @@ class TubeInventory:
                 continue
             if stat_q and t.effective_status.lower() != stat_q:
                 continue
-            if seq_q and seq_q not in (t.sequence or "").lower():
-                continue
+
+            linked_texts: List[str] = []
+            tube_refs = {
+                str(x).strip().lower()
+                for x in (
+                    t.sample_name,
+                    t.sequence_ref,
+                    t.custom_fields_dict().get("construct_id"),
+                    *t.alt_names,
+                )
+                if x and str(x).strip()
+            }
+            for item in catalog_items:
+                item_keys = {
+                    str(k).strip().lower()
+                    for k in [item.get("name"), item.get("acronym")] + list(item.get("alt_names") or [])
+                    if k and str(k).strip()
+                }
+                if (tube_refs & item_keys) or (t.sequence and item.get("sequence") and sequence_links_match(t.sequence, str(item["sequence"]))):
+                    linked_texts.extend(
+                        str(x)
+                        for x in (
+                            item.get("name"),
+                            item.get("acronym"),
+                            " ".join(item.get("alt_names") or []),
+                            item.get("category"),
+                            item.get("protein_type"),
+                            item.get("notes"),
+                            item.get("sequence"),
+                        )
+                        if x
+                    )
+
+            if seq_q:
+                seq_matched = bool(
+                    t.sequence and (
+                        seq_q in clean_sequence(t.sequence).lower()
+                        or sequence_links_match(seq_q, t.sequence)
+                    )
+                ) or any(seq_q in clean_sequence(lt).lower() for lt in linked_texts)
+                if not seq_matched:
+                    continue
+
             if q:
                 custom_kv = " ".join(f"{k} {v}" for k, v in t.custom_fields)
                 haystack = " ".join(
@@ -1292,6 +1617,8 @@ class TubeInventory:
                     for x in (
                         t.tube_id,
                         t.sample_name,
+                        t.sample_type,
+                        t.protein_type,
                         " ".join(t.alt_names),
                         t.barcode,
                         t.reference_number,
@@ -1300,6 +1627,8 @@ class TubeInventory:
                         t.contents,
                         t.composition_summary,
                         t.buffer_or_solvent,
+                        t.sequence_ref,
+                        t.sequence,
                         t.owner_id,
                         t.maker_id,
                         t.owner,
@@ -1309,10 +1638,14 @@ class TubeInventory:
                         t.slot,
                         t.notes,
                         custom_kv,
+                        " ".join(linked_texts),
                     )
                     if x
-                ).lower()
-                if q not in haystack:
+                )
+                name_or_seq_linked = bool(tube_refs & matched_cat_names) or (
+                    bool(t.sequence) and any(sequence_links_match(t.sequence, cs) for cs in matched_cat_seqs)
+                )
+                if not name_or_seq_linked and not text_matches_lab_query(q, haystack):
                     continue
             matched.append(t)
         return tuple(matched)

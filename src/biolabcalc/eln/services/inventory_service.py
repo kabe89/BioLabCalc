@@ -8,21 +8,36 @@ tube relocation with immutable audit logging, and graph-based upstream sample li
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
-import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .audit_service import get_audit_service
 from .campaign_service import get_campaign_service
 from .fplc_service import get_fplc_service
 from .sequence_service import get_sequence_service
 from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
+from ...resource_registry import LabResourceRegistry, _find_acronym_spec, parse_aliases
+from ...tube_inventory import (
+    FreezerBoxSpec,
+    TubeInventory as CoreTubeInventory,
+    TubeRecord as CoreTubeRecord,
+    _atomic_write_text,
+    enrich_from_registry,
+    normalize_storage_buffer_fields,
+    normalize_volume_unit,
+    parse_reagent_shorthand,
+    resolve_box_dimensions,
+    sequence_links_match,
+    text_matches_lab_query,
+)
 
 
 @dataclass
@@ -83,37 +98,68 @@ class Rack:
 @dataclass
 class Box:
     """
-    2D coordinate cryogenic or storage box (9x9 or 10x10 grid).
+    2D coordinate cryogenic, half-box, tray, or general_reagents storage container.
 
-    Architectural Role: Defines 2D grid slot coordinate boundaries (e.g. A1 to I9).
+    Architectural Role: Defines 2D grid slot coordinate boundaries (e.g. A1-I9, half-box 5x9, trays 4x6/6x8/8x12) or general reagent storage.
     """
 
     box_id: str
     rack_id: str
     name: str
-    box_type: str  # 9x9, 10x10
+    box_type: str  # 9x9, 10x10, 5x9 (half-box), 4x6/6x8/8x12 (trays), general_reagents
     row_count: int
     col_count: int
     temperature_target: str
+    box_label: Optional[str] = None
+    color_tag: str = "blue"
+    tube_type: Optional[str] = None
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.box_label:
+            self.box_label = self.name
+        self.color_tag = (self.color_tag or "blue").lower()
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize box to dictionary."""
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Box":
+        """Backward-compatible deserialization from SQLite or JSON dicts."""
+        norm_type, norm_rows, norm_cols = resolve_box_dimensions(
+            box_type=str(data.get("box_type") or "9x9"),
+            rows=data.get("row_count"),
+            cols=data.get("col_count"),
+        )
+        return cls(
+            box_id=str(data["box_id"]),
+            rack_id=str(data.get("rack_id") or "RACK-A"),
+            name=str(data.get("name") or data.get("box_label") or "Box"),
+            box_type=norm_type,
+            row_count=norm_rows,
+            col_count=norm_cols,
+            temperature_target=str(data.get("temperature_target") or "-80C"),
+            box_label=data.get("box_label") or data.get("name"),
+            color_tag=str(data.get("color_tag") or "blue"),
+            tube_type=data.get("tube_type"),
+            description=str(data.get("description") or ""),
+        )
+
 
 @dataclass
 class Tube:
     """
-    Individual sample tube placed at a specific box grid slot.
+    Individual sample tube or general reagent bottle placed in inventory.
 
-    Architectural Role: Sample entity recording lineage pointers, volume, concentration, and location.
+    Architectural Role: Sample entity recording lineage pointers, volume, concentration, composition, and location.
     """
 
     tube_id: str
     barcode: str
     sample_name: str
     box_id: str
-    slot: str  # e.g. 'A1', 'B4', 'I9'
+    slot: str  # e.g. 'A1', 'B4', 'I9', or bottle label for general_reagents
     volume_ul: float
     concentration_mg_ml: Optional[float] = None
     construct_id: Optional[str] = None
@@ -125,10 +171,178 @@ class Tube:
     created_by: str = "unknown"
     created_at: str = ""
     updated_at: str = ""
+    sample_type: Optional[str] = None
+    alt_names: List[str] = field(default_factory=list)
+    sequence_ref: Optional[str] = None
+    sequence: Optional[str] = None
+    cycle_number: Optional[str] = None
+    concentration_value: Optional[float] = None
+    concentration_unit: Optional[str] = None
+    volume_unit: str = "uL"
+    initial_volume_ul: Optional[float] = None
+    mw_da: Optional[float] = None
+    molecular_weight_kda: Optional[float] = None
+    length_bp: Optional[int] = None
+    date_made: Optional[str] = None
+    expiration_date: Optional[str] = None
+    contents: Optional[str] = None
+    buffer_or_solvent: Optional[str] = None
+    composition_summary: Optional[str] = None
+    composition_json: Optional[str] = None
+    protein_type: Optional[str] = None
+    prep_scale: Optional[str] = None
+    is_large_scale: Optional[bool] = None
+    is_purified_single_band: Optional[bool] = None
+    ph: Optional[float] = None
+    ph_temp_c: Optional[float] = None
+    tube_type: Optional[str] = None
+    is_commercial: Optional[bool] = None
+    vendor: Optional[str] = None
+    reference_number: Optional[str] = None
+    lot_number: Optional[str] = None
+    modifiers: Dict[str, Any] = field(default_factory=dict)
+    custom_fields: Dict[str, Any] = field(default_factory=dict)
+    freeze_thaw_cycles: int = 0
+    max_freeze_thaw: Optional[int] = None
+    status: str = "Active"
+
+    def __post_init__(self) -> None:
+        self.volume_unit = normalize_volume_unit(self.volume_unit)
+        buf, comp, ph_val, ph_temp = normalize_storage_buffer_fields(
+            self.buffer_or_solvent,
+            self.composition_summary,
+            self.ph,
+            self.ph_temp_c,
+        )
+        self.buffer_or_solvent = buf
+        self.composition_summary = comp
+        self.ph = ph_val
+        self.ph_temp_c = ph_temp
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize tube to dictionary."""
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Tube":
+        """Backward-compatible deserialization from SQLite or JSON dicts."""
+        raw_alts = data.get("alt_names") or []
+        alts = list(parse_aliases(raw_alts)) if isinstance(raw_alts, (str, list, tuple)) else []
+        raw_mods = data.get("modifiers") or {}
+        raw_cf = data.get("custom_fields") or {}
+        vol_ul = float(data.get("volume_ul") if data.get("volume_ul") is not None else 0.0)
+        return cls(
+            tube_id=str(data["tube_id"]),
+            barcode=str(data.get("barcode") or ""),
+            sample_name=str(data.get("sample_name") or ""),
+            box_id=str(data.get("box_id") or ""),
+            slot=str(data.get("slot") or ""),
+            volume_ul=vol_ul,
+            concentration_mg_ml=data.get("concentration_mg_ml"),
+            construct_id=data.get("construct_id"),
+            pool_id=data.get("pool_id"),
+            daily_entry_id=data.get("daily_entry_id"),
+            campaign_id=data.get("campaign_id"),
+            nanodrop_id=data.get("nanodrop_id"),
+            notes=str(data.get("notes") or ""),
+            created_by=str(data.get("created_by") or "unknown"),
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+            sample_type=data.get("sample_type"),
+            alt_names=alts,
+            sequence_ref=data.get("sequence_ref"),
+            sequence=data.get("sequence"),
+            cycle_number=data.get("cycle_number"),
+            concentration_value=data.get("concentration_value"),
+            concentration_unit=data.get("concentration_unit"),
+            volume_unit=str(data.get("volume_unit") or "uL"),
+            initial_volume_ul=data.get("initial_volume_ul") if data.get("initial_volume_ul") is not None else vol_ul,
+            mw_da=data.get("mw_da"),
+            molecular_weight_kda=data.get("molecular_weight_kda"),
+            length_bp=data.get("length_bp"),
+            date_made=data.get("date_made"),
+            expiration_date=data.get("expiration_date"),
+            contents=data.get("contents"),
+            buffer_or_solvent=data.get("buffer_or_solvent"),
+            composition_summary=data.get("composition_summary"),
+            composition_json=data.get("composition_json"),
+            protein_type=data.get("protein_type"),
+            prep_scale=data.get("prep_scale"),
+            is_large_scale=data.get("is_large_scale"),
+            is_purified_single_band=data.get("is_purified_single_band"),
+            ph=data.get("ph"),
+            ph_temp_c=data.get("ph_temp_c"),
+            tube_type=data.get("tube_type"),
+            is_commercial=data.get("is_commercial"),
+            vendor=data.get("vendor"),
+            reference_number=data.get("reference_number"),
+            lot_number=data.get("lot_number"),
+            modifiers=dict(raw_mods) if isinstance(raw_mods, dict) else {},
+            custom_fields=dict(raw_cf) if isinstance(raw_cf, dict) else {},
+            freeze_thaw_cycles=int(data.get("freeze_thaw_cycles") or 0),
+            max_freeze_thaw=data.get("max_freeze_thaw"),
+            status=str(data.get("status") or "Active"),
+        )
+
+    def to_core_record(
+        self,
+        box: Optional[Box] = None,
+        freezer_location: Optional[str] = None,
+        rack_or_shelf: Optional[str] = None,
+    ) -> CoreTubeRecord:
+        conc_val = self.concentration_value
+        conc_unit = self.concentration_unit
+        if conc_val is None and self.concentration_mg_ml is not None:
+            conc_val = self.concentration_mg_ml
+            conc_unit = "mg/mL"
+        return CoreTubeRecord(
+            tube_id=self.tube_id,
+            sample_name=self.sample_name,
+            sample_type=self.sample_type,
+            alt_names=tuple(self.alt_names),
+            sequence_ref=self.sequence_ref,
+            sequence=self.sequence,
+            cycle_number=self.cycle_number,
+            box_id=self.box_id,
+            box_label=(box.box_label or box.name) if box else None,
+            box_color=box.color_tag if box else None,
+            freezer_location=freezer_location or (box.temperature_target if box else None),
+            rack_or_shelf=rack_or_shelf,
+            slot=self.slot,
+            barcode=self.barcode,
+            tube_type=self.tube_type or (box.tube_type if box else None),
+            volume_ul=self.volume_ul,
+            initial_volume_ul=self.initial_volume_ul,
+            volume_unit=self.volume_unit or "uL",
+            concentration_value=conc_val,
+            concentration_unit=conc_unit,
+            mw_da=self.mw_da,
+            molecular_weight_kda=self.molecular_weight_kda,
+            length_bp=self.length_bp,
+            composition_summary=self.composition_summary,
+            composition_json=self.composition_json,
+            buffer_or_solvent=self.buffer_or_solvent,
+            ph=self.ph,
+            ph_temp_c=self.ph_temp_c,
+            protein_type=self.protein_type,
+            prep_scale=self.prep_scale,
+            is_large_scale=self.is_large_scale,
+            is_purified_single_band=self.is_purified_single_band,
+            is_commercial=self.is_commercial,
+            vendor=self.vendor,
+            reference_number=self.reference_number,
+            lot_number=self.lot_number,
+            date_made=self.date_made,
+            expiration_date=self.expiration_date,
+            freeze_thaw_cycles=self.freeze_thaw_cycles,
+            max_freeze_thaw=self.max_freeze_thaw,
+            contents=self.contents,
+            owner=self.created_by,
+            notes=self.notes,
+            modifiers=tuple(self.modifiers.items()),
+            custom_fields=tuple(self.custom_fields.items()),
+            status=self.status,
+        )
 
 
 class InventoryService:
@@ -155,7 +369,9 @@ class InventoryService:
         self._sequence_service = get_sequence_service()
         self._storage_path = storage_path or os.environ.get("BIOLABCALC_INVENTORY_STORE")
         self._explicit_store = store is not None
+        self._batch_autosave_depth = 0
         self._store = store or get_sqlite_store()
+        self._last_data_version = self._store.data_version()
         self._reload_from_store()
 
         if self._storage_path and os.path.exists(self._storage_path):
@@ -165,10 +381,16 @@ class InventoryService:
 
     def _sync_store(self) -> SQLiteStore:
         if self._explicit_store:
+            cur_dv = self._store.data_version()
+            if cur_dv != getattr(self, "_last_data_version", cur_dv):
+                self._last_data_version = cur_dv
+                self._reload_from_store()
             return self._store
         current = get_sqlite_store()
-        if current is not self._store:
+        cur_dv = current.data_version()
+        if current is not self._store or cur_dv != getattr(self, "_last_data_version", None):
             self._store = current
+            self._last_data_version = cur_dv
             self._reload_from_store()
             if not self._rooms and not self._boxes and not self._tubes:
                 self._seed_standard_freezer_infrastructure()
@@ -191,10 +413,10 @@ class InventoryService:
                 rk = Rack(**rk_data)
                 self._racks[rk.rack_id] = rk
             for b_data in self._store.list_entities("inventory_box"):
-                b = Box(**b_data)
+                b = Box.from_dict(b_data)
                 self._boxes[b.box_id] = b
             for t_data in self._store.list_entities("inventory_tube"):
-                t = Tube(**t_data)
+                t = Tube.from_dict(t_data)
                 self._tubes[t.tube_id] = t
         except Exception:
             pass
@@ -212,7 +434,7 @@ class InventoryService:
             self._store.put_entity("inventory_tube", t.tube_id, t.to_dict())
 
     def _auto_save(self) -> None:
-        if self._storage_path:
+        if self._storage_path and self._batch_autosave_depth == 0:
             self.save_state(self._storage_path)
 
     def export_state_dict(self) -> Dict[str, Any]:
@@ -242,34 +464,19 @@ class InventoryService:
                 self._racks[rk.rack_id] = rk
                 store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
             for b_data in state.get("boxes", []):
-                b = Box(**b_data)
+                b = Box.from_dict(b_data)
                 self._boxes[b.box_id] = b
                 store.put_entity("inventory_box", b.box_id, b.to_dict())
             for t_data in state.get("tubes", []):
-                t = Tube(**t_data)
+                t = Tube.from_dict(t_data)
                 self._tubes[t.tube_id] = t
                 store.put_entity("inventory_tube", t.tube_id, t.to_dict())
 
     def save_state(self, filepath: Optional[str] = None) -> str:
         """Persist inventory state atomically to disk."""
         target_path = filepath or self._storage_path or os.path.expanduser("~/.biolabcalc/inventory.json")
-        dir_name = os.path.dirname(os.path.abspath(target_path))
-        if dir_name and not os.path.exists(dir_name):
-            os.makedirs(dir_name, exist_ok=True)
         data = self.export_state_dict()
-        temp_fd, temp_file = tempfile.mkstemp(dir=dir_name, prefix=".tmp_inv_", suffix=".json")
-        try:
-            with open(temp_fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-            os.replace(temp_file, target_path)
-        except Exception:
-            if os.path.exists(temp_file):
-                try:
-                    os.remove(temp_file)
-                except OSError:
-                    pass
-            raise
-        return target_path
+        return _atomic_write_text(target_path, json.dumps(data, indent=2), prefix=".tmp_inv_")
 
     def load_state(self, filepath: Optional[str] = None) -> bool:
         """Load inventory state from disk."""
@@ -384,32 +591,39 @@ class InventoryService:
         name: str,
         box_type: str = "9x9",
         temperature_target: str = "-80C",
+        box_label: Optional[str] = None,
+        color_tag: str = "blue",
+        tube_type: Optional[str] = None,
+        description: str = "",
+        row_count: Optional[int] = None,
+        col_count: Optional[int] = None,
     ) -> Box:
         """
-        Create a 2D grid storage box (9x9 or 10x10).
-
-        Parameter rack_id (str): Rack containing box.
-        Parameter name (str): Box title.
-        Parameter box_type (str): '9x9' (81 slots) or '10x10' (100 slots).
-        Parameter temperature_target (str): Target temperature (e.g. -80C).
-        Return Type: Box
+        Create a 2D grid storage box (9x9, 10x10, half-box 5x9/5x10, tray 4x6/6x8/8x12/16x24, or general_reagents).
         """
         with self._lock:
             store = self._sync_store()
             if rack_id not in self._racks:
                 raise KeyError(f"Rack '{rack_id}' not found.")
 
-            rows = 10 if box_type == "10x10" else 9
-            cols = 10 if box_type == "10x10" else 9
+            norm_type, rows, cols = resolve_box_dimensions(
+                box_type=box_type,
+                rows=row_count,
+                cols=col_count,
+            )
             box_id = f"BOX-{uuid.uuid4().hex[:6].upper()}"
             box = Box(
                 box_id=box_id,
                 rack_id=rack_id,
                 name=name,
-                box_type=box_type,
+                box_type=norm_type,
                 row_count=rows,
                 col_count=cols,
                 temperature_target=temperature_target,
+                box_label=box_label or name,
+                color_tag=color_tag,
+                tube_type=tube_type,
+                description=description,
             )
             self._boxes[box_id] = box
             store.put_entity("inventory_box", box_id, box.to_dict())
@@ -502,8 +716,20 @@ class InventoryService:
                                     "tube_id": tube.tube_id,
                                     "barcode": tube.barcode,
                                     "sample_name": tube.sample_name,
+                                    "sample_type": tube.sample_type,
+                                    "alt_names": list(tube.alt_names),
+                                    "cycle_number": tube.cycle_number,
                                     "concentration_mg_ml": tube.concentration_mg_ml,
+                                    "concentration_value": tube.concentration_value,
+                                    "concentration_unit": tube.concentration_unit,
                                     "volume_ul": tube.volume_ul,
+                                    "volume_unit": tube.volume_unit,
+                                    "buffer_or_solvent": tube.buffer_or_solvent,
+                                    "composition_summary": tube.composition_summary,
+                                    "ph": tube.ph,
+                                    "ph_temp_c": tube.ph_temp_c,
+                                    "custom_fields": dict(tube.custom_fields),
+                                    "tube_status": tube.status,
                                     "construct_id": tube.construct_id,
                                 },
                             }
@@ -519,7 +745,12 @@ class InventoryService:
             return {
                 "box_id": box.box_id,
                 "name": box.name,
+                "box_label": box.box_label or box.name,
+                "color_tag": box.color_tag,
+                "tube_type": box.tube_type,
+                "description": box.description,
                 "box_type": box.box_type,
+                "dimensions": f"{box.row_count}x{box.col_count}",
                 "temperature_target": box.temperature_target,
                 "row_count": box.row_count,
                 "col_count": box.col_count,
@@ -545,32 +776,49 @@ class InventoryService:
         nanodrop_id: Optional[str] = None,
         notes: str = "",
         user_id: str = "active_researcher",
+        sample_type: Optional[str] = None,
+        alt_names: Optional[Sequence[str]] = None,
+        sequence_ref: Optional[str] = None,
+        sequence: Optional[str] = None,
+        cycle_number: Optional[str] = None,
+        concentration_value: Optional[float] = None,
+        concentration_unit: Optional[str] = None,
+        volume_unit: str = "uL",
+        mw_da: Optional[float] = None,
+        molecular_weight_kda: Optional[float] = None,
+        length_bp: Optional[int] = None,
+        date_made: Optional[str] = None,
+        expiration_date: Optional[str] = None,
+        contents: Optional[str] = None,
+        buffer_or_solvent: Optional[str] = None,
+        composition_summary: Optional[str] = None,
+        composition_json: Optional[str] = None,
+        protein_type: Optional[str] = None,
+        prep_scale: Optional[str] = None,
+        is_large_scale: Optional[bool] = None,
+        is_purified_single_band: Optional[bool] = None,
+        ph: Optional[float] = None,
+        ph_temp_c: Optional[float] = None,
+        tube_type: Optional[str] = None,
+        is_commercial: Optional[bool] = None,
+        vendor: Optional[str] = None,
+        reference_number: Optional[str] = None,
+        lot_number: Optional[str] = None,
+        modifiers: Optional[Dict[str, Any]] = None,
+        custom_fields: Optional[Dict[str, Any]] = None,
+        max_freeze_thaw: Optional[int] = None,
     ) -> Tube:
-        """
-        Place a new sample tube into a designated box slot, verifying slot availability.
-
-        Parameter box_id (str): Target box ID.
-        Parameter slot (str): Coordinate slot (e.g. 'A1', 'I9').
-        Parameter sample_name (str): Label for sample.
-        Parameter volume_ul (float): Aliquot volume in microliters.
-        Parameter concentration_mg_ml (Optional[float]): Concentration in mg/mL.
-        Parameter barcode (Optional[str]): 2D barcode (auto-generated if omitted).
-        Parameter construct_id (Optional[str]): Source construct ID.
-        Parameter pool_id (Optional[str]): Source FPLC pool ID.
-        Parameter daily_entry_id (Optional[str]): Origin daily notebook entry ID.
-        Parameter campaign_id (Optional[str]): Origin experimental campaign ID.
-        Parameter nanodrop_id (Optional[str]): Associated NanoDrop measurement ID.
-        Parameter notes (str): Notes.
-        Parameter user_id (str): Operator placing tube.
-        Return Type: Tube
-        """
+        """Place a new sample tube or reagent bottle into a box slot with shorthand auto-parsing."""
         with self._lock:
             store = self._sync_store()
             box = self._boxes.get(box_id)
             if not box:
                 raise KeyError(f"Box '{box_id}' not found.")
 
-            norm_slot = self._validate_slot(slot, box.row_count, box.col_count)
+            if box.box_type in ("general_reagents", "shelf", "fridge", "cabinet"):
+                norm_slot = slot.strip() or f"B-{len(self._tubes) + 1}"
+            else:
+                norm_slot = self._validate_slot(slot, box.row_count, box.col_count)
 
             # Check if slot already occupied
             existing = next((t for t in self._tubes.values() if t.box_id == box_id and t.slot == norm_slot), None)
@@ -578,6 +826,28 @@ class InventoryService:
                 raise ValueError(
                     f"Slot '{norm_slot}' in Box '{box_id}' is already occupied by Tube '{existing.tube_id}' ({existing.sample_name})."
                 )
+
+            shorthand = parse_reagent_shorthand(sample_name)
+            eff_conc_val = concentration_value
+            eff_conc_unit = concentration_unit
+            if eff_conc_val is None and concentration_mg_ml is not None:
+                eff_conc_val = float(concentration_mg_ml)
+                eff_conc_unit = eff_conc_unit or "mg/mL"
+            elif eff_conc_val is None and shorthand.get("conc_value") is not None:
+                eff_conc_val = shorthand["conc_value"]
+                eff_conc_unit = eff_conc_unit or shorthand["conc_unit"]
+
+            eff_ph = ph if ph is not None else shorthand.get("ph")
+            eff_mw_da = mw_da
+            eff_alts = list(parse_aliases(list(alt_names) if alt_names else None))
+            eff_comp = composition_summary
+            acro_hit = shorthand.get("acronym_hit") or _find_acronym_spec(sample_name)
+            if acro_hit is not None:
+                if eff_mw_da is None and acro_hit.get("mw_da") is not None:
+                    eff_mw_da = float(acro_hit["mw_da"])
+                for cand in [acro_hit.get("name"), acro_hit.get("acronym")] + list(acro_hit.get("alt_names") or ()):
+                    if cand and str(cand).lower() != sample_name.lower() and str(cand) not in eff_alts:
+                        eff_alts.append(str(cand))
 
             tube_id = f"TUBE-{uuid.uuid4().hex[:8].upper()}"
             bc = barcode or f"BC-{uuid.uuid4().hex[:8].upper()}"
@@ -589,7 +859,7 @@ class InventoryService:
                 sample_name=sample_name,
                 box_id=box_id,
                 slot=norm_slot,
-                volume_ul=volume_ul,
+                volume_ul=float(volume_ul),
                 concentration_mg_ml=concentration_mg_ml,
                 construct_id=construct_id,
                 pool_id=pool_id,
@@ -600,6 +870,39 @@ class InventoryService:
                 created_by=user_id,
                 created_at=now_iso,
                 updated_at=now_iso,
+                sample_type=sample_type,
+                alt_names=eff_alts,
+                sequence_ref=sequence_ref,
+                sequence=sequence,
+                cycle_number=cycle_number,
+                concentration_value=eff_conc_val,
+                concentration_unit=eff_conc_unit,
+                volume_unit=volume_unit or "uL",
+                initial_volume_ul=float(volume_ul),
+                mw_da=eff_mw_da,
+                molecular_weight_kda=molecular_weight_kda,
+                length_bp=length_bp,
+                date_made=date_made,
+                expiration_date=expiration_date,
+                contents=contents,
+                buffer_or_solvent=buffer_or_solvent,
+                composition_summary=eff_comp,
+                composition_json=composition_json,
+                protein_type=protein_type,
+                prep_scale=prep_scale,
+                is_large_scale=is_large_scale,
+                is_purified_single_band=is_purified_single_band,
+                ph=eff_ph,
+                ph_temp_c=ph_temp_c,
+                tube_type=tube_type or box.tube_type,
+                is_commercial=is_commercial,
+                vendor=vendor,
+                reference_number=reference_number,
+                lot_number=lot_number,
+                modifiers=dict(modifiers or {}),
+                custom_fields=dict(custom_fields or {}),
+                max_freeze_thaw=max_freeze_thaw,
+                status="Active" if float(volume_ul) > 0 else "Depleted",
             )
             self._tubes[tube_id] = tube
             store.put_entity("inventory_tube", tube_id, tube.to_dict())
@@ -615,6 +918,732 @@ class InventoryService:
             )
             self._auto_save()
             return tube
+
+    def place_aliquots(
+        self,
+        box_id: str,
+        slots: Sequence[str],
+        sample_name: str,
+        volume_each_ul: float,
+        user_id: str = "active_researcher",
+        **kwargs: Any,
+    ) -> List[Tube]:
+        """Place identical aliquots across multiple slots in a single atomic batch."""
+        if not slots:
+            raise ValueError("slots must be non-empty")
+        created: List[Tube] = []
+        with self._lock:
+            self._batch_autosave_depth += 1
+            try:
+                for slot in slots:
+                    t = self.place_tube(
+                        box_id=box_id,
+                        slot=slot,
+                        sample_name=sample_name,
+                        volume_ul=volume_each_ul,
+                        user_id=user_id,
+                        **kwargs,
+                    )
+                    created.append(t)
+            finally:
+                self._batch_autosave_depth -= 1
+            self._auto_save()
+        return created
+
+    def update_tube(
+        self,
+        tube_id: str,
+        updates: Dict[str, Any],
+        user_id: str = "active_researcher",
+    ) -> Tube:
+        """Update mutable metadata, custom_fields, or concentrations on an existing tube."""
+        with self._lock:
+            store = self._sync_store()
+            tube = self._tubes.get(tube_id)
+            if not tube:
+                raise KeyError(f"Tube '{tube_id}' not found.")
+            prev_state = tube.to_dict()
+            merged = dict(prev_state)
+            for k, v in (updates or {}).items():
+                if k in ("tube_id", "created_at", "created_by"):
+                    continue
+                if k == "custom_fields" and isinstance(v, dict):
+                    cf = dict(merged.get("custom_fields") or {})
+                    cf.update(v)
+                    merged["custom_fields"] = cf
+                elif k == "alt_names":
+                    merged["alt_names"] = list(parse_aliases(v))
+                else:
+                    merged[k] = v
+            merged["updated_at"] = datetime.now(timezone.utc).isoformat()
+            updated = Tube.from_dict(merged)
+            self._tubes[tube_id] = updated
+            store.put_entity("inventory_tube", tube_id, updated.to_dict())
+            self._audit_service.record_event(
+                entity_type="tube",
+                entity_id=tube_id,
+                action="UPDATE_TUBE",
+                performed_by=user_id,
+                previous_state=prev_state,
+                new_state=updated.to_dict(),
+            )
+            self._auto_save()
+            return updated
+
+    def consume_volume(
+        self,
+        tube_id: str,
+        volume_ul: float,
+        increment_freeze_thaw: bool = True,
+        user_id: str = "active_researcher",
+    ) -> Tube:
+        """Deduct volume from a tube and optionally increment freeze-thaw counter."""
+        consume = float(volume_ul)
+        if consume < 0:
+            raise ValueError("Cannot consume a negative volume.")
+        with self._lock:
+            store = self._sync_store()
+            tube = self._tubes.get(tube_id)
+            if not tube:
+                raise KeyError(f"Tube '{tube_id}' not found.")
+            prev_state = tube.to_dict()
+            current_vol = float(tube.volume_ul) if tube.volume_ul is not None else 0.0
+            remaining = max(0.0, round(current_vol - consume, 4))
+            tube.volume_ul = remaining
+            if increment_freeze_thaw:
+                tube.freeze_thaw_cycles = int(tube.freeze_thaw_cycles or 0) + 1
+            if remaining <= 0.0:
+                tube.status = "Depleted"
+            elif tube.initial_volume_ul and tube.initial_volume_ul > 0 and (remaining / tube.initial_volume_ul) <= 0.15:
+                tube.status = "Low Vol"
+            tube.updated_at = datetime.now(timezone.utc).isoformat()
+            store.put_entity("inventory_tube", tube_id, tube.to_dict())
+            self._audit_service.record_event(
+                entity_type="tube",
+                entity_id=tube_id,
+                action="CONSUME_TUBE",
+                performed_by=user_id,
+                previous_state=prev_state,
+                new_state=tube.to_dict(),
+                metadata={"consumed_ul": consume},
+            )
+            self._auto_save()
+            return tube
+
+    def delete_tube(self, tube_id: str, user_id: str = "active_researcher") -> bool:
+        """Delete a tube from inventory with audit trail."""
+        with self._lock:
+            store = self._sync_store()
+            tube = self._tubes.pop(tube_id, None)
+            if not tube:
+                raise KeyError(f"Tube '{tube_id}' not found.")
+            store.delete_entity("inventory_tube", tube_id)
+            self._audit_service.record_event(
+                entity_type="tube",
+                entity_id=tube_id,
+                action="DELETE_TUBE",
+                performed_by=user_id,
+                previous_state=tube.to_dict(),
+                new_state=None,
+            )
+            self._auto_save()
+            return True
+
+    def search_tubes(
+        self,
+        query: str = "",
+        sample_type: Optional[str] = None,
+        protein_type: Optional[str] = None,
+        cycle_number: Optional[str] = None,
+        box_id: Optional[str] = None,
+        box_label: Optional[str] = None,
+        status: Optional[str] = None,
+        seq_query: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Search tubes across name, aliases, cycle, composition, custom fields, ref #, sequence, and linked constructs."""
+        with self._lock:
+            self._sync_store()
+            q = (query or "").strip()
+            st_q = (sample_type or "").strip().lower()
+            pt_q = (protein_type or "").strip().lower()
+            cyc_q = (cycle_number or "").strip().lower()
+            bid_q = (box_id or "").strip().lower()
+            blab_q = (box_label or "").strip().lower()
+            stat_q = (status or "").strip().lower()
+            seq_q = re.sub(r"[^A-Za-z*]", "", seq_query or "").lower()
+
+            seq_entities = []
+            if hasattr(self, "_sequence_service") and self._sequence_service is not None:
+                try:
+                    seq_entities = self._sequence_service.list_sequences()
+                except Exception:
+                    seq_entities = []
+            seq_by_id = {s.entity_id.lower(): s for s in seq_entities}
+
+            results: List[Dict[str, Any]] = []
+            for t in self._tubes.values():
+                box = self._boxes.get(t.box_id)
+                b_label = (box.box_label or box.name) if box else ""
+                if st_q and (t.sample_type or "").lower() != st_q:
+                    continue
+                if pt_q and pt_q not in (t.protein_type or "").lower():
+                    continue
+                if cyc_q and (t.cycle_number or "").lower() != cyc_q:
+                    continue
+                if bid_q and t.box_id.lower() != bid_q:
+                    continue
+                if blab_q and blab_q not in b_label.lower():
+                    continue
+                if stat_q and (t.status or "active").lower() != stat_q:
+                    continue
+
+                linked_seqs = []
+                for ref in (t.construct_id, t.sequence_ref):
+                    if ref and ref.strip().lower() in seq_by_id:
+                        ent = seq_by_id[ref.strip().lower()]
+                        if ent not in linked_seqs:
+                            linked_seqs.append(ent)
+                if t.sequence:
+                    for ent in seq_entities:
+                        if ent not in linked_seqs and ent.sequence and sequence_links_match(t.sequence, ent.sequence):
+                            linked_seqs.append(ent)
+
+                if seq_q:
+                    seq_hit = bool(
+                        t.sequence and (seq_q in t.sequence.lower() or sequence_links_match(seq_q, t.sequence))
+                    ) or any(
+                        bool(ent.sequence) and (seq_q in ent.sequence.lower() or sequence_links_match(seq_q, ent.sequence))
+                        for ent in linked_seqs
+                    )
+                    if not seq_hit:
+                        continue
+
+                if q:
+                    cf_str = " ".join(f"{k} {v}" for k, v in (t.custom_fields or {}).items())
+                    linked_str = " ".join(
+                        f"{ent.entity_id} {ent.name} {ent.entity_type} {ent.description} {' '.join(ent.tags)} {ent.sequence}"
+                        for ent in linked_seqs
+                    )
+                    hay = " ".join(
+                        str(x)
+                        for x in (
+                            t.tube_id,
+                            t.barcode,
+                            t.sample_name,
+                            t.sample_type,
+                            t.protein_type,
+                            " ".join(t.alt_names or ()),
+                            t.construct_id,
+                            t.sequence_ref,
+                            t.sequence,
+                            t.cycle_number,
+                            t.composition_summary,
+                            t.buffer_or_solvent,
+                            t.reference_number,
+                            t.lot_number,
+                            t.vendor,
+                            t.contents,
+                            b_label,
+                            t.slot,
+                            t.notes,
+                            cf_str,
+                            linked_str,
+                        )
+                        if x
+                    )
+                    if not text_matches_lab_query(q, hay):
+                        continue
+                d = t.to_dict()
+                d["box_label"] = b_label
+                d["box_color"] = box.color_tag if box else "blue"
+                if linked_seqs:
+                    d["linked_sequences"] = [s.entity_id for s in linked_seqs]
+                results.append(d)
+            return results
+
+    def _build_box_spec(self, box: Box) -> FreezerBoxSpec:
+        rack = self._racks.get(box.rack_id)
+        unit = self._units.get(rack.unit_id) if rack else None
+        return FreezerBoxSpec(
+            box_id=box.box_id,
+            box_label=box.box_label or box.name,
+            freezer_name=unit.name if unit else box.temperature_target,
+            box_type=box.box_type,
+            rows=box.row_count,
+            cols=box.col_count,
+            color_tag=box.color_tag or "blue",
+            rack_or_shelf=rack.name if rack else None,
+            storage_temp=box.temperature_target,
+            tube_type=box.tube_type,
+            description=box.description or None,
+        )
+
+    def _to_core_inventory(self) -> CoreTubeInventory:
+        box_specs = tuple(self._build_box_spec(b) for b in self._boxes.values())
+        tube_recs = []
+        for t in self._tubes.values():
+            box = self._boxes.get(t.box_id)
+            rack = self._racks.get(box.rack_id) if box else None
+            unit = self._units.get(rack.unit_id) if rack else None
+            tube_recs.append(
+                t.to_core_record(
+                    box=box,
+                    freezer_location=unit.name if unit else (box.temperature_target if box else None),
+                    rack_or_shelf=rack.name if rack else None,
+                )
+            )
+        return CoreTubeInventory(boxes=box_specs, tubes=tuple(tube_recs))
+
+    def export_inventory_excel_bytes(self) -> bytes:
+        """Export entire ELN tube inventory to binary Excel workbook bytes."""
+        from ...excel_extension import export_tube_inventory_to_excel_bytes
+
+        with self._lock:
+            self._sync_store()
+            inv = self._to_core_inventory()
+        return export_tube_inventory_to_excel_bytes(inv)
+
+    def export_box_logging_sheet_bytes(
+        self,
+        box_id: str,
+        include_sequence_column: bool = True,
+        empty_template: bool = False,
+    ) -> bytes:
+        """Export a single box Excel logging sheet (populated or empty template) as bytes."""
+        from ...excel_extension import generate_box_logging_sheet_bytes
+
+        with self._lock:
+            self._sync_store()
+            box = self._boxes.get(box_id)
+            if not box:
+                raise KeyError(f"Box '{box_id}' not found.")
+            spec = self._build_box_spec(box)
+            rack = self._racks.get(box.rack_id)
+            unit = self._units.get(rack.unit_id) if rack else None
+            existing: List[CoreTubeRecord] = []
+            if not empty_template:
+                for t in self._tubes.values():
+                    if t.box_id == box_id:
+                        existing.append(
+                            t.to_core_record(
+                                box=box,
+                                freezer_location=unit.name if unit else box.temperature_target,
+                                rack_or_shelf=rack.name if rack else None,
+                            )
+                        )
+        return generate_box_logging_sheet_bytes(
+            box_spec=spec,
+            include_sequence_column=include_sequence_column,
+            existing_tubes=existing,
+        )
+
+    def export_general_reagents_excel_bytes(self) -> bytes:
+        """Export General Reagents & Buffers Excel workbook as bytes."""
+        from ...excel_extension import generate_general_reagents_sheet_bytes
+
+        with self._lock:
+            self._sync_store()
+            reagents: List[CoreTubeRecord] = []
+            for t in self._tubes.values():
+                box = self._boxes.get(t.box_id)
+                is_reagent_box = bool(box and box.box_type in ("general_reagents", "shelf", "fridge", "cabinet"))
+                is_reagent_type = (t.sample_type or "") in (
+                    "Buffer",
+                    "Loading Buffer",
+                    "Loading Dye",
+                    "Reagent",
+                    "Antibiotic",
+                    "Detergent",
+                    "Reducing Agent",
+                    "Media",
+                )
+                if is_reagent_box or is_reagent_type:
+                    reagents.append(t.to_core_record(box=box))
+        return generate_general_reagents_sheet_bytes(existing_reagents=reagents)
+
+    def export_mass_boxes_excel_bytes(
+        self,
+        box_ids: Optional[Sequence[str]] = None,
+        include_sequence_column: bool = True,
+    ) -> bytes:
+        """Export multiple boxes + General Reagents into a combined multi-sheet Excel workbook."""
+        from ...excel_extension import generate_mass_box_logging_sheets_bytes
+
+        with self._lock:
+            self._sync_store()
+            target_boxes = [
+                b
+                for bid, b in self._boxes.items()
+                if (box_ids is None or bid in box_ids)
+            ]
+            if not target_boxes:
+                raise KeyError("No matching freezer boxes found.")
+            specs = [self._build_box_spec(b) for b in target_boxes]
+            tubes_by_box: Dict[str, List[CoreTubeRecord]] = {}
+            for b in target_boxes:
+                tubes_by_box[b.box_id] = [
+                    t.to_core_record(box=b) for t in self._tubes.values() if t.box_id == b.box_id
+                ]
+        return generate_mass_box_logging_sheets_bytes(
+            box_specs=specs,
+            include_sequence_column=include_sequence_column,
+            include_general_reagents_folder=True,
+            tubes_by_box=tubes_by_box,
+        )
+
+    def _ensure_box_for_import(
+        self,
+        store: SQLiteStore,
+        box_id: Optional[str],
+        box_label: Optional[str],
+        freezer_location: Optional[str] = None,
+        box_color: Optional[str] = None,
+        spec: Optional[FreezerBoxSpec] = None,
+    ) -> Optional[str]:
+        """Find matching ELN Box or create one on-the-fly during Excel/CSV import."""
+        if box_id and box_id in self._boxes:
+            return box_id
+        lbl = (box_label or (spec.box_label if spec else "") or "").strip()
+        if lbl:
+            for b in self._boxes.values():
+                if (b.box_label or b.name).lower() == lbl.lower() or b.box_id.lower() == lbl.lower():
+                    return b.box_id
+        if spec is None and not lbl:
+            return None
+
+        default_rack_id = next(iter(self._racks.keys()), None)
+        if default_rack_id is None:
+            room_id = next(iter(self._rooms.keys()), None)
+            if room_id is None:
+                rm = Room(room_id=f"ROOM-{uuid.uuid4().hex[:6].upper()}", name="Main Lab", building="BioLab", floor="1")
+                self._rooms[rm.room_id] = rm
+                store.put_entity("inventory_room", rm.room_id, rm.to_dict())
+                room_id = rm.room_id
+            unit_id = next(iter(self._units.keys()), None)
+            if unit_id is None:
+                un = StorageUnit(
+                    unit_id=f"UNIT-{uuid.uuid4().hex[:6].upper()}",
+                    room_id=room_id,
+                    name=freezer_location or (spec.freezer_name if spec else "-80C Freezer"),
+                    unit_type="-80C",
+                )
+                self._units[un.unit_id] = un
+                store.put_entity("inventory_unit", un.unit_id, un.to_dict())
+                unit_id = un.unit_id
+            rk = Rack(rack_id=f"RACK-{uuid.uuid4().hex[:6].upper()}", unit_id=unit_id, name="Rack 1")
+            self._racks[rk.rack_id] = rk
+            store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
+            default_rack_id = rk.rack_id
+
+        new_bid = (box_id or (spec.box_id if spec else "") or f"BOX-{uuid.uuid4().hex[:6].upper()}").strip()
+        if new_bid in self._boxes:
+            new_bid = f"BOX-{uuid.uuid4().hex[:6].upper()}"
+        box_type = spec.box_type if spec else ("general_reagents" if lbl.lower() == "general reagents" else "9x9")
+        rows = spec.rows if spec else 9
+        cols = spec.cols if spec else 9
+        temp = (spec.storage_temp if spec and spec.storage_temp else None) or freezer_location or "-80C"
+        new_box = Box(
+            box_id=new_bid,
+            rack_id=default_rack_id,
+            name=lbl or new_bid,
+            box_type=box_type,
+            row_count=rows,
+            col_count=cols,
+            temperature_target=temp,
+            box_label=lbl or new_bid,
+            color_tag=(spec.color_tag if spec else None) or box_color or "blue",
+            tube_type=spec.tube_type if spec else None,
+            description=(spec.description or "") if spec else "",
+        )
+        self._boxes[new_bid] = new_box
+        store.put_entity("inventory_box", new_bid, new_box.to_dict())
+        return new_bid
+
+    def _merge_core_tubes(
+        self,
+        records: Sequence[CoreTubeRecord],
+        default_box_id: Optional[str] = None,
+        conflict_policy: str = "upsert",
+        user_id: str = "active_researcher",
+        box_specs: Sequence[FreezerBoxSpec] = (),
+        auto_register_sequences: bool = True,
+    ) -> Dict[str, Any]:
+        policy = conflict_policy.lower().strip()
+        if policy not in ("upsert", "skip", "error"):
+            raise ValueError(f"Unsupported conflict_policy: {conflict_policy}")
+
+        inserted = 0
+        updated = 0
+        skipped = 0
+        boxes_created = 0
+        with self._lock:
+            store = self._sync_store()
+            spec_by_key: Dict[str, FreezerBoxSpec] = {}
+            for sp in box_specs:
+                pre_count = len(self._boxes)
+                self._ensure_box_for_import(store, sp.box_id, sp.box_label, sp.freezer_name, sp.color_tag, spec=sp)
+                if len(self._boxes) > pre_count:
+                    boxes_created += 1
+                if sp.box_id:
+                    spec_by_key[sp.box_id.lower()] = sp
+                if sp.box_label:
+                    spec_by_key[sp.box_label.lower()] = sp
+
+            fallback_box_id = default_box_id or next(iter(self._boxes.keys()), None)
+            self._batch_autosave_depth += 1
+            try:
+                for rec in records:
+                    matched_spec = spec_by_key.get((rec.box_id or "").lower()) or spec_by_key.get((rec.box_label or "").lower())
+                    box_id = rec.box_id if (rec.box_id and rec.box_id in self._boxes) else None
+                    if box_id is None and (rec.box_label or rec.box_id or matched_spec):
+                        pre_count = len(self._boxes)
+                        box_id = self._ensure_box_for_import(
+                            store,
+                            rec.box_id,
+                            rec.box_label,
+                            rec.freezer_location,
+                            rec.box_color,
+                            spec=matched_spec,
+                        )
+                        if len(self._boxes) > pre_count:
+                            boxes_created += 1
+                    if box_id is None:
+                        box_id = fallback_box_id
+                    if box_id is None:
+                        raise KeyError("No target box available for imported tube.")
+
+                    box_obj = self._boxes.get(box_id)
+                    raw_slot = (rec.slot or "").strip()
+                    if box_obj and box_obj.box_type not in ("general_reagents", "shelf", "fridge", "cabinet") and raw_slot:
+                        slot = self._validate_slot(raw_slot, box_obj.row_count, box_obj.col_count)
+                    else:
+                        slot = raw_slot or f"IMP-{len(self._tubes) + 1}"
+
+                    existing = self._tubes.get(rec.tube_id)
+                    if existing is None:
+                        existing = next(
+                            (t for t in self._tubes.values() if t.box_id == box_id and t.slot == slot),
+                            None,
+                        )
+
+                    cf_merged = rec.custom_fields_dict()
+                    if rec.owner_id:
+                        cf_merged.setdefault("owner_id", rec.owner_id)
+                    if rec.maker_id:
+                        cf_merged.setdefault("maker_id", rec.maker_id)
+                    if rec.is_communal is not None:
+                        cf_merged.setdefault("is_communal", bool(rec.is_communal))
+
+                    construct_id_val = (
+                        str(cf_merged.get("construct_id") or "").strip()
+                        or rec.sequence_ref
+                        or None
+                    )
+                    if auto_register_sequences and rec.sequence and hasattr(self, "_sequence_service"):
+                        seq_key = construct_id_val or re.sub(r"[^A-Za-z0-9._-]+", "-", rec.sample_name).strip("-")
+                        if seq_key:
+                            construct_id_val = seq_key
+                            if self._sequence_service.get_sequence(seq_key) is None:
+                                stype_low = (rec.sample_type or "").lower()
+                                etype = (
+                                    "protein_construct"
+                                    if any(tok in stype_low for tok in ("protein", "enzyme", "antibody"))
+                                    else ("primer" if "primer" in stype_low or "oligo" in stype_low else (
+                                        "aptamer" if "aptamer" in stype_low or "rna" in stype_low else "plasmid"
+                                    ))
+                                )
+                                try:
+                                    self._sequence_service.register_sequence(
+                                        entity_id=seq_key,
+                                        name=rec.sample_name,
+                                        entity_type=etype,
+                                        sequence=rec.sequence,
+                                        description=rec.notes or rec.composition_summary or "",
+                                        tags=list(rec.alt_names),
+                                        created_by=rec.owner_id or rec.maker_id or user_id,
+                                    )
+                                except Exception:
+                                    pass
+
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    if existing is not None:
+                        if policy == "error":
+                            raise ValueError(f"Slot '{slot}' in Box '{box_id}' already occupied.")
+                        if policy == "skip":
+                            skipped += 1
+                            continue
+                        update_payload: Dict[str, Any] = {
+                            "sample_name": rec.sample_name,
+                            "sample_type": rec.sample_type,
+                            "protein_type": rec.protein_type,
+                            "alt_names": list(rec.alt_names),
+                            "sequence": rec.sequence if rec.sequence is not None else existing.sequence,
+                            "sequence_ref": rec.sequence_ref if rec.sequence_ref is not None else existing.sequence_ref,
+                            "construct_id": construct_id_val if construct_id_val is not None else existing.construct_id,
+                            "cycle_number": rec.cycle_number,
+                            "volume_ul": rec.volume_ul if rec.volume_ul is not None else existing.volume_ul,
+                            "volume_unit": rec.volume_unit,
+                            "concentration_value": rec.concentration_value,
+                            "concentration_unit": rec.concentration_unit,
+                            "mw_da": rec.mw_da,
+                            "molecular_weight_kda": rec.molecular_weight_kda,
+                            "length_bp": rec.length_bp,
+                            "buffer_or_solvent": rec.buffer_or_solvent,
+                            "composition_summary": rec.composition_summary,
+                            "ph": rec.ph,
+                            "ph_temp_c": rec.ph_temp_c,
+                            "tube_type": rec.tube_type if rec.tube_type is not None else existing.tube_type,
+                            "prep_scale": rec.prep_scale if rec.prep_scale is not None else existing.prep_scale,
+                            "is_large_scale": rec.is_large_scale if rec.is_large_scale is not None else existing.is_large_scale,
+                            "is_purified_single_band": rec.is_purified_single_band if rec.is_purified_single_band is not None else existing.is_purified_single_band,
+                            "is_commercial": rec.is_commercial if rec.is_commercial is not None else existing.is_commercial,
+                            "vendor": rec.vendor,
+                            "reference_number": rec.reference_number,
+                            "lot_number": rec.lot_number if rec.lot_number is not None else existing.lot_number,
+                            "date_made": rec.date_made if rec.date_made is not None else existing.date_made,
+                            "expiration_date": rec.expiration_date if rec.expiration_date is not None else existing.expiration_date,
+                            "freeze_thaw_cycles": rec.freeze_thaw_cycles if rec.freeze_thaw_cycles is not None else existing.freeze_thaw_cycles,
+                            "max_freeze_thaw": rec.max_freeze_thaw if rec.max_freeze_thaw is not None else existing.max_freeze_thaw,
+                            "status": rec.status or rec.effective_status,
+                            "custom_fields": cf_merged,
+                            "notes": rec.notes if rec.notes is not None else existing.notes,
+                        }
+                        if (box_id != existing.box_id or slot != existing.slot) and slot:
+                            occupant = next(
+                                (t for t in self._tubes.values() if t.box_id == box_id and t.slot == slot and t.tube_id != existing.tube_id),
+                                None,
+                            )
+                            if occupant is None:
+                                update_payload["box_id"] = box_id
+                                update_payload["slot"] = slot
+                        t_obj = self.update_tube(
+                            existing.tube_id,
+                            update_payload,
+                            user_id=user_id,
+                        )
+                        updated += 1
+                        _ = t_obj
+                    else:
+                        tid = rec.tube_id or f"TUBE-{uuid.uuid4().hex[:8].upper()}"
+                        t_new = Tube(
+                            tube_id=tid,
+                            barcode=rec.barcode or f"BC-{uuid.uuid4().hex[:8].upper()}",
+                            sample_name=rec.sample_name,
+                            box_id=box_id,
+                            slot=slot,
+                            volume_ul=rec.volume_ul if rec.volume_ul is not None else 0.0,
+                            sample_type=rec.sample_type,
+                            protein_type=rec.protein_type,
+                            alt_names=list(rec.alt_names),
+                            sequence_ref=rec.sequence_ref,
+                            sequence=rec.sequence,
+                            construct_id=construct_id_val,
+                            cycle_number=rec.cycle_number,
+                            concentration_value=rec.concentration_value,
+                            concentration_unit=rec.concentration_unit,
+                            volume_unit=rec.volume_unit,
+                            initial_volume_ul=rec.initial_volume_ul if rec.initial_volume_ul is not None else rec.volume_ul,
+                            mw_da=rec.mw_da,
+                            molecular_weight_kda=rec.molecular_weight_kda,
+                            length_bp=rec.length_bp,
+                            buffer_or_solvent=rec.buffer_or_solvent,
+                            composition_summary=rec.composition_summary,
+                            ph=rec.ph,
+                            ph_temp_c=rec.ph_temp_c,
+                            tube_type=rec.tube_type,
+                            prep_scale=rec.prep_scale,
+                            is_large_scale=rec.is_large_scale,
+                            is_purified_single_band=rec.is_purified_single_band,
+                            is_commercial=rec.is_commercial,
+                            vendor=rec.vendor,
+                            reference_number=rec.reference_number,
+                            lot_number=rec.lot_number,
+                            date_made=rec.date_made,
+                            expiration_date=rec.expiration_date,
+                            freeze_thaw_cycles=rec.freeze_thaw_cycles,
+                            max_freeze_thaw=rec.max_freeze_thaw,
+                            custom_fields=cf_merged,
+                            notes=rec.notes or "",
+                            created_by=rec.owner_id or rec.maker_id or user_id,
+                            created_at=now_iso,
+                            updated_at=now_iso,
+                            status=rec.effective_status,
+                        )
+                        self._tubes[tid] = t_new
+                        store.put_entity("inventory_tube", tid, t_new.to_dict())
+                        inserted += 1
+            finally:
+                self._batch_autosave_depth -= 1
+            self._auto_save()
+        return {
+            "inserted": inserted,
+            "updated": updated,
+            "skipped": skipped,
+            "boxes_created": boxes_created,
+            "total": inserted + updated,
+        }
+
+    def import_tubes_csv(
+        self,
+        csv_text: str,
+        box_id: Optional[str] = None,
+        conflict_policy: str = "upsert",
+        user_id: str = "active_researcher",
+    ) -> Dict[str, Any]:
+        """Import tube/reagent rows from CSV text into ELN SQLite inventory."""
+        reader = csv.DictReader(io.StringIO(csv_text))
+        records: List[CoreTubeRecord] = []
+        known_keys = {
+            "tube_id", "sample_name", "alt_names", "sample_type", "protein_type", "cycle_number",
+            "sequence", "sequence_ref", "box_id", "box_label", "slot", "volume_ul", "volume",
+            "volume_unit", "concentration_value", "concentration_unit", "ph",
+            "ph_temp_c", "buffer_or_solvent", "composition_summary",
+            "maker_id", "owner_id", "is_communal",
+            "notes", "vendor", "reference_number", "lot_number", "date_made", "expiration_date",
+        }
+        for raw in reader:
+            cleaned = {
+                k: (v[1:] if isinstance(v, str) and v.startswith("'") and len(v) > 1 and v[1] in ("=", "+", "-", "@") else v)
+                for k, v in raw.items()
+            }
+            if not cleaned.get("sample_name"):
+                continue
+            cf = {k: v for k, v in cleaned.items() if k and k not in known_keys and v not in (None, "")}
+            cleaned["custom_fields"] = cf
+            if box_id and not cleaned.get("box_id"):
+                cleaned["box_id"] = box_id
+            rec = CoreTubeRecord.from_dict(cleaned)
+            rec = enrich_from_registry(rec)
+            records.append(rec)
+        return self._merge_core_tubes(records, default_box_id=box_id, conflict_policy=conflict_policy, user_id=user_id)
+
+    def import_tubes_excel_bytes(
+        self,
+        xlsx_bytes: bytes,
+        conflict_policy: str = "upsert",
+        user_id: str = "active_researcher",
+        auto_register_sequences: bool = True,
+        registry_db_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Import and update tubes/boxes/sequences from raw .xlsx bytes into ELN SQLite inventory."""
+        from ...excel_extension import _auto_register_tube_sequences, parse_excel_inventory_bytes
+        from ...resource_registry import LabResourceRegistry
+
+        parsed = parse_excel_inventory_bytes(xlsx_bytes, registry_db_path=registry_db_path)
+        records = parsed["tubes"]
+        box_specs = parsed["boxes"]
+        stats = self._merge_core_tubes(
+            records,
+            conflict_policy=conflict_policy,
+            user_id=user_id,
+            box_specs=box_specs,
+            auto_register_sequences=auto_register_sequences,
+        )
+        if auto_register_sequences and registry_db_path:
+            reg = LabResourceRegistry(registry_db_path)
+            reg.init_db()
+            stats["registered_sequences"] = _auto_register_tube_sequences(reg, records)
+        return stats
 
     def move_tube(
         self,
@@ -776,6 +1805,175 @@ class InventoryService:
                 "nanodrop_id": tube.nanodrop_id,
                 "audit_trail": audit_events,
             }
+
+    def get_alerts(
+        self,
+        low_volume_threshold_ul: float = 15.0,
+        expiring_within_days: int = 30,
+        user_db_path: Optional[str] = None,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Compute categorized alerts (expired, expiring, low vol, F/T, duplicates, alumni handoff)."""
+        with self._lock:
+            self._sync_store()
+            inv = self._to_core_inventory()
+            return inv.detect_alerts(
+                low_volume_threshold_ul=low_volume_threshold_ul,
+                expiring_within_days=expiring_within_days,
+                user_db_path=user_db_path,
+            )
+
+    def unified_search(
+        self,
+        query: str = "",
+        *,
+        owner: Optional[str] = None,
+        maker: Optional[str] = None,
+        communal_only: bool = False,
+        personal_only: bool = False,
+        active_owners_only: bool = False,
+        left_lab_only: bool = False,
+        sample_type: Optional[str] = None,
+        cycle_number: Optional[str] = None,
+        box_label: Optional[str] = None,
+        freezer: Optional[str] = None,
+        seq_query: Optional[str] = None,
+        in_stock_only: bool = False,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Run unified relevance-ranked smart search across ELN inventory, constructs, and registry."""
+        from ...lab_search import search_lab_inventory
+        from ...resource_registry import LabResourceRegistry
+
+        with self._lock:
+            self._sync_store()
+            inv = self._to_core_inventory()
+            extra_catalog: List[Dict[str, Any]] = []
+            if hasattr(self, "_sequence_service") and self._sequence_service is not None:
+                for seq_ent in self._sequence_service.list_sequences():
+                    cat = (
+                        "Protein"
+                        if seq_ent.entity_type == "protein_construct"
+                        else (seq_ent.entity_type or "Sequence").title()
+                    )
+                    extra_catalog.append(
+                        {
+                            "name": seq_ent.name,
+                            "acronym": seq_ent.entity_id,
+                            "alt_names": [seq_ent.entity_id, *(seq_ent.tags or [])],
+                            "category": cat,
+                            "protein_type": "Enzyme" if seq_ent.entity_type == "protein_construct" else None,
+                            "sequence": seq_ent.sequence,
+                            "mw_da": seq_ent.molecular_weight_da,
+                            "notes": seq_ent.description,
+                            "author_name": seq_ent.created_by,
+                        }
+                    )
+        reg = LabResourceRegistry()
+        reg.init_db()
+        return search_lab_inventory(
+            query=query,
+            inventory=inv,
+            registry=reg,
+            user_db_path=reg.db_path,
+            owner=owner,
+            maker=maker,
+            communal_only=communal_only,
+            personal_only=personal_only,
+            active_owners_only=active_owners_only,
+            left_lab_only=left_lab_only,
+            sample_type=sample_type,
+            cycle_number=cycle_number,
+            box_label=box_label,
+            freezer=freezer,
+            seq_query=seq_query,
+            in_stock_only=in_stock_only,
+            extra_catalog=extra_catalog,
+            limit=limit,
+        )
+
+    def clone_tube(
+        self,
+        tube_id: str,
+        target_slot: Optional[str] = None,
+        overrides: Optional[Dict[str, Any]] = None,
+        user_id: str = "active_researcher",
+    ) -> Tube:
+        """Clone an existing tube into the next free slot (or target_slot) with overrides."""
+        with self._lock:
+            self._sync_store()
+            src = self._tubes.get(tube_id)
+            if not src:
+                raise KeyError(f"Tube '{tube_id}' not found.")
+            ov = dict(overrides or {})
+            target_box_id = ov.get("box_id") or src.box_id
+            chosen_slot = target_slot
+            if not chosen_slot:
+                core_inv = self._to_core_inventory()
+                chosen_slot = core_inv.next_free_slot(target_box_id)
+            if not chosen_slot:
+                raise ValueError(f"No free slots available in box '{target_box_id}'.")
+
+            return self.place_tube(
+                box_id=target_box_id,
+                slot=chosen_slot,
+                sample_name=ov.get("sample_name", src.sample_name),
+                volume_ul=float(ov.get("volume_ul", src.volume_ul)),
+                concentration_mg_ml=ov.get("concentration_mg_ml", src.concentration_mg_ml),
+                construct_id=ov.get("construct_id", src.construct_id),
+                pool_id=ov.get("pool_id", src.pool_id),
+                daily_entry_id=ov.get("daily_entry_id", src.daily_entry_id),
+                campaign_id=ov.get("campaign_id", src.campaign_id),
+                nanodrop_id=ov.get("nanodrop_id", src.nanodrop_id),
+                notes=str(ov.get("notes", src.notes)),
+                user_id=user_id,
+                sample_type=ov.get("sample_type", src.sample_type),
+                alt_names=ov.get("alt_names", src.alt_names),
+                sequence_ref=ov.get("sequence_ref", src.sequence_ref),
+                sequence=ov.get("sequence", src.sequence),
+                cycle_number=ov.get("cycle_number", src.cycle_number),
+                concentration_value=ov.get("concentration_value", src.concentration_value),
+                concentration_unit=ov.get("concentration_unit", src.concentration_unit),
+                volume_unit=ov.get("volume_unit", src.volume_unit),
+                mw_da=ov.get("mw_da", src.mw_da),
+                molecular_weight_kda=ov.get("molecular_weight_kda", src.molecular_weight_kda),
+                length_bp=ov.get("length_bp", src.length_bp),
+                date_made=ov.get("date_made", src.date_made),
+                expiration_date=ov.get("expiration_date", src.expiration_date),
+                contents=ov.get("contents", src.contents),
+                buffer_or_solvent=ov.get("buffer_or_solvent", src.buffer_or_solvent),
+                composition_summary=ov.get("composition_summary", src.composition_summary),
+                composition_json=ov.get("composition_json", src.composition_json),
+                protein_type=ov.get("protein_type", src.protein_type),
+                prep_scale=ov.get("prep_scale", src.prep_scale),
+                is_large_scale=ov.get("is_large_scale", src.is_large_scale),
+                is_purified_single_band=ov.get("is_purified_single_band", src.is_purified_single_band),
+                ph=ov.get("ph", src.ph),
+                ph_temp_c=ov.get("ph_temp_c", src.ph_temp_c),
+                tube_type=ov.get("tube_type", src.tube_type),
+                is_commercial=ov.get("is_commercial", src.is_commercial),
+                vendor=ov.get("vendor", src.vendor),
+                reference_number=ov.get("reference_number", src.reference_number),
+                lot_number=ov.get("lot_number", src.lot_number),
+                modifiers=ov.get("modifiers", src.modifiers),
+                custom_fields=ov.get("custom_fields", src.custom_fields),
+                max_freeze_thaw=ov.get("max_freeze_thaw", src.max_freeze_thaw),
+            )
+
+    def export_box_labels_csv(self, box_id: str) -> str:
+        """Export printable cryo-label CSV for all occupied tubes in a box."""
+        from ...tube_usability import export_cryo_labels_csv
+
+        with self._lock:
+            self._sync_store()
+            box = self._boxes.get(box_id)
+            if not box:
+                raise KeyError(f"Box '{box_id}' not found.")
+            box_tubes = [
+                t.to_core_record(box=box)
+                for t in self._tubes.values()
+                if t.box_id == box_id
+            ]
+            return export_cryo_labels_csv(box_tubes)
 
     def get_tube(self, tube_id: str) -> Optional[Tube]:
         """Retrieve tube by ID."""

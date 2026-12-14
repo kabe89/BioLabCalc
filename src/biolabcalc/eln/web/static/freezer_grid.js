@@ -65,11 +65,19 @@ export class FreezerGrid {
     // Current Active Box Topology
     this.activeBox = {
       id: this.options.activeBoxId || 'BOX-B-07',
+      boxLabel: 'Cryo Storage Box',
       name: 'Cryo Storage Box',
+      colorTag: 'blue',
       locationPath: '-80°C Cryo-Vault',
       dimensions: this.options.boxDimensions,
       tubes: new Map() // Key: coordinate like 'C4'
     };
+    this._searchQuery = '';
+    this._ownerFilter = 'all'; // 'all' | 'communal' | 'mine' | 'alumni'
+    this._colorblindSafe = (typeof localStorage !== 'undefined' && localStorage.getItem('biolabcalc_cb_safe') === '1');
+    this._focusedCoord = 'A1';
+    this._boxCatalog = [];
+    this._ensureAccessibleStyles();
 
     if (this.options.loadDemo) {
       this.loadDemoData();
@@ -89,21 +97,55 @@ export class FreezerGrid {
   async hydrateFromBackend(boxId = null) {
     if (!this.options.apiClient) return null;
     const targetBoxId = boxId || this.activeBox.id || this.options.activeBoxId;
-    const grid = await this.options.apiClient.getBoxGrid(targetBoxId);
-    if (!grid) return null;
+    const payload = await this.options.apiClient.getBoxGrid(targetBoxId);
+    if (!payload) return null;
+    const grid = (payload && payload.box_grid && typeof payload.box_grid === 'object')
+      ? payload.box_grid
+      : payload;
 
     this.activeBox.id = grid.box_id || grid.id || targetBoxId;
-    this.activeBox.name = grid.name || grid.box_name || this.activeBox.name;
-    this.activeBox.locationPath = grid.location_path || grid.location || this.activeBox.locationPath;
-    if (grid.dimensions === '9x9' || grid.dimensions === '10x10') {
-      this.options.boxDimensions = grid.dimensions;
-      this.activeBox.dimensions = grid.dimensions;
+    this.activeBox.boxLabel = grid.box_label || grid.name || this.activeBox.boxLabel;
+    this.activeBox.name = grid.name || grid.box_label || grid.box_name || this.activeBox.name;
+    this.activeBox.colorTag = grid.color_tag || this.activeBox.colorTag || 'blue';
+    this.activeBox.locationPath = grid.location_path || grid.location || grid.freezer_location || this.activeBox.locationPath;
+
+    const dims = grid.dimensions || (
+      (grid.row_count && grid.col_count) ? `${grid.row_count}x${grid.col_count}` : null
+    );
+    if (dims) {
+      const parsed = this._parseDimensions(dims);
+      this.options.boxDimensions = parsed.key;
+      this.activeBox.dimensions = parsed.key;
+    }
+
+    if (typeof this.options.apiClient.getHierarchy === 'function') {
+      try {
+        const hier = await this.options.apiClient.getHierarchy();
+        if (hier && Array.isArray(hier.boxes)) {
+          this._boxCatalog = hier.boxes;
+        }
+      } catch (_err) {
+        // Non-fatal: box switcher simply uses current activeBox
+      }
     }
 
     this.activeBox.tubes.clear();
-    const rawTubes = Array.isArray(grid.tubes)
-      ? grid.tubes
-      : Object.entries(grid.slots || grid.wells || {}).map(([coord, t]) => Object.assign({ boxPosition: coord }, t));
+    let rawTubes = [];
+    if (Array.isArray(grid.grid)) {
+      for (const rowCells of grid.grid) {
+        if (!Array.isArray(rowCells)) continue;
+        for (const cell of rowCells) {
+          if (cell && cell.tube) {
+            rawTubes.push(Object.assign({ boxPosition: cell.slot || cell.coord }, cell.tube));
+          }
+        }
+      }
+    } else if (Array.isArray(grid.tubes)) {
+      rawTubes = grid.tubes;
+    } else {
+      rawTubes = Object.entries(grid.slots || grid.wells || {}).map(([coord, t]) => Object.assign({ boxPosition: coord }, t));
+    }
+
     for (const raw of rawTubes) {
       if (!raw) continue;
       const coord = raw.boxPosition || raw.slot || raw.position || raw.coord;
@@ -112,19 +154,34 @@ export class FreezerGrid {
         tubeId: raw.tubeId || raw.tube_id || raw.id || coord,
         boxPosition: coord,
         sampleName: raw.sampleName || raw.sample_name || raw.name || 'Sample',
+        altNames: Array.isArray(raw.altNames) ? raw.altNames : (Array.isArray(raw.alt_names) ? raw.alt_names : []),
         sampleType: raw.sampleType || raw.sample_type || 'protein',
-        concentration: raw.concentration ?? 0,
-        concentrationUnits: raw.concentrationUnits || raw.units || 'mg/mL',
+        cycleNumber: raw.cycleNumber || raw.cycle_number || '',
+        sequence: raw.sequence || '',
+        compositionSummary: raw.compositionSummary || raw.composition_summary || '',
+        customFields: raw.customFields || raw.custom_fields || {},
+        referenceNumber: raw.referenceNumber || raw.reference_number || '',
+        concentration: raw.concentration ?? raw.conc_value ?? 0,
+        concentrationUnits: raw.concentrationUnits || raw.conc_unit || raw.units || 'mg/mL',
         volumeUl: raw.volumeUl ?? raw.volume_ul ?? 0,
+        volumeUnit: raw.volumeUnit || raw.volume_unit || 'µL',
+        workingVolume1xMl: raw.workingVolume1xMl ?? raw.working_volume_1x_ml ?? null,
+        loadingBufferAddPer10ulUl: raw.loadingBufferAddPer10ulUl ?? raw.loading_buffer_add_per_10ul_sample_ul ?? null,
         freezeThawCycles: raw.freezeThawCycles ?? raw.freeze_thaw_cycles ?? 0,
         maxFreezeThaw: raw.maxFreezeThaw ?? raw.max_freeze_thaw ?? 5,
         storageTemp: raw.storageTemp || raw.storage_temp || '-80°C',
-        dateStored: raw.dateStored || raw.created_at || '',
+        dateStored: raw.dateStored || raw.date_made || raw.created_at || '',
         operator: raw.operator || '',
+        ownerId: raw.ownerId || raw.owner_id || raw.owner || '',
+        makerId: raw.makerId || raw.maker_id || '',
+        isCommunal: Boolean(raw.isCommunal ?? raw.is_communal ?? false),
+        ownerHasLeftLab: Boolean(raw.ownerHasLeftLab ?? raw.owner_has_left_lab ?? false),
+        status: raw.status || '',
         lineage: raw.lineage || null
       });
     }
     this.render();
+    this._announce(`Loaded ${this.activeBox.boxLabel || this.activeBox.id} with ${this.activeBox.tubes.size} tubes.`);
     return grid;
   }
 
@@ -160,7 +217,7 @@ export class FreezerGrid {
         maxFreezeThaw: 5,
         storageTemp: '-80°C',
         dateStored: '2026-10-28',
-        operator: 'Dr. Elena Rostova',
+        operator: 'Active Researcher',
         lineage: {
           campaignId: 'CAMP-2026-T7RNAP',
           campaignName: '5-Day T7 RNA Polymerase High-Yield Expression',
@@ -187,7 +244,7 @@ export class FreezerGrid {
       maxFreezeThaw: 10,
       storageTemp: '-20°C',
       dateStored: '2026-10-24',
-      operator: 'Dr. Elena Rostova',
+      operator: 'Active Researcher',
       lineage: {
         campaignId: 'CAMP-2026-T7RNAP',
         dailyEntry: 'Day 0: Plasmid Prep & Quality Verification',
@@ -210,7 +267,7 @@ export class FreezerGrid {
       maxFreezeThaw: 15,
       storageTemp: '-20°C',
       dateStored: '2026-10-20',
-      operator: 'Dr. Elena Rostova',
+      operator: 'Active Researcher',
       lineage: {
         constructId: 'pET-28a-T7RNAP',
         sequence: "5'-TAATACGACTCACTATAGGG-3'"
@@ -230,7 +287,7 @@ export class FreezerGrid {
       maxFreezeThaw: 2,
       storageTemp: '-80°C',
       dateStored: '2026-10-25',
-      operator: 'Dr. Elena Rostova',
+      operator: 'Active Researcher',
       lineage: {
         campaignId: 'CAMP-2026-T7RNAP',
         dailyEntry: 'Day 1: Transformation & Primary Outgrowth',
@@ -244,40 +301,627 @@ export class FreezerGrid {
    * @role DOM Visual Grid Builder
    * @returns {void}
    */
-  render() {
-    this.container.innerHTML = '';
+  _ensureAccessibleStyles() {
+    if (typeof document === 'undefined' || document.getElementById('biolabcalc-freezer-a11y-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'biolabcalc-freezer-a11y-styles';
+    style.textContent = `
+      .sr-only {
+        position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+        overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+      }
+      .grid-cell-slot {
+        min-width: 44px; min-height: 44px; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; font-size: 0.75rem; line-height: 1.1;
+      }
+      .freezer-toolbar button, .freezer-toolbar a, .freezer-toolbar input {
+        min-height: 44px; display: inline-flex; align-items: center;
+      }
+      .grid-cell-slot:focus-visible, .freezer-toolbar button:focus-visible,
+      .freezer-toolbar a:focus-visible, .freezer-toolbar input:focus-visible {
+        outline: 3px solid #005fcc !important; outline-offset: 2px;
+      }
+      .freezer-chip-active {
+        background: #0072B2 !important; color: #FFFFFF !important; border-color: #0072B2 !important;
+      }
+      .freezer-cb-safe .grid-cell-slot.type-protein { background: #0072B2; color: #FFFFFF; }
+      .freezer-cb-safe .grid-cell-slot.type-plasmid { background: #CC79A7; color: #000000; }
+      .freezer-cb-safe .grid-cell-slot.type-primer { background: #E69F00; color: #000000; }
+      .freezer-cb-safe .grid-cell-slot.type-glycerol { background: #009E73; color: #FFFFFF; }
+      .freezer-cb-safe .grid-cell-slot.type-reagent, .freezer-cb-safe .grid-cell-slot.type-Buffer { background: #56B4E9; color: #000000; }
+      @media print {
+        .freezer-toolbar, .drawer, .no-print, #biolabcalc-log-tube-modal { display: none !important; }
+        .box-grid-container { border: 2px solid #000 !important; page-break-inside: avoid; }
+        .grid-cell-slot {
+          border: 1px solid #000 !important; color: #000 !important; background: #fff !important;
+          min-width: 52px; min-height: 52px; font-weight: 700;
+        }
+        .freezer-print-header { display: block !important; font-size: 14pt; font-weight: 700; margin-bottom: 8px; }
+      }
+    `;
+    document.head.appendChild(style);
+  }
 
-    const is10x10 = this.options.boxDimensions === '10x10';
-    const rowLetters = is10x10
-      ? ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']
-      : ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
-    const colCount = is10x10 ? 10 : 9;
+  _announce(message) {
+    if (!this._liveRegion) return;
+    this._liveRegion.textContent = '';
+    setTimeout(() => {
+      if (this._liveRegion) this._liveRegion.textContent = message;
+    }, 10);
+  }
+
+  _tubeMatchesQuery(tube, q) {
+    if (this._ownerFilter === 'communal' && !tube.isCommunal) return false;
+    if (this._ownerFilter === 'mine') {
+      const me = String(this.options.currentUserId || '').trim().toLowerCase();
+      if (me && String(tube.ownerId || '').toLowerCase() !== me) return false;
+      if (!me && tube.isCommunal) return false;
+    }
+    if (this._ownerFilter === 'alumni' && !tube.ownerHasLeftLab) return false;
+    if (!q) return true;
+    const needle = q.trim().toLowerCase();
+    if (!needle) return true;
+    const lineage = tube.lineage || {};
+    const hay = [
+      tube.tubeId,
+      tube.sampleName,
+      (tube.altNames || []).join(' '),
+      tube.sampleType,
+      tube.proteinType,
+      tube.cycleNumber,
+      tube.compositionSummary,
+      tube.referenceNumber,
+      tube.sequenceRef,
+      tube.sequence,
+      lineage.constructId,
+      lineage.campaignName,
+      lineage.sequence,
+      lineage.buffer,
+      tube.ownerId,
+      tube.makerId,
+      JSON.stringify(tube.customFields || {})
+    ].filter(Boolean).join(' ').toLowerCase();
+    const hayCompact = hay.replace(/[^a-z0-9]+/g, '');
+    const variants = [needle];
+    if (needle.includes('rna polymerase')) variants.push(needle.replace(/rna polymerase/g, 'rnap'));
+    if (needle.includes('rnap')) variants.push(needle.replace(/rnap/g, 'rna polymerase'));
+    for (const v of variants) {
+      if (hay.includes(v)) return true;
+      const vCompact = v.replace(/[^a-z0-9]+/g, '');
+      if (vCompact.length >= 4 && hayCompact.includes(vCompact)) return true;
+      const tokens = v.match(/[a-z0-9]+/g) || [];
+      if (tokens.length > 0 && tokens.every((tok) => hay.includes(tok) || (tok.length >= 4 && hayCompact.includes(tok)))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _colorAccentHex(colorTag) {
+    const standard = {
+      blue: '#2563eb', green: '#16a34a', red: '#dc2626', yellow: '#ca8a04',
+      purple: '#7c3aed', orange: '#ea580c', teal: '#0d9488', gray: '#475569'
+    };
+    const okabeIto = {
+      blue: '#0072B2', green: '#009E73', red: '#D55E00', yellow: '#F0E442',
+      purple: '#CC79A7', orange: '#E69F00', teal: '#56B4E9', gray: '#4D4D4D'
+    };
+    const pal = this._colorblindSafe ? okabeIto : standard;
+    return pal[String(colorTag || 'blue').toLowerCase()] || pal.blue;
+  }
+
+  _tubeStatusTag(tube) {
+    if (!tube) return '';
+    if (String(tube.status || '').toLowerCase() === 'expired') return '[EXP]';
+    if (String(tube.status || '').toLowerCase() === 'low vol' || (tube.volumeUl != null && tube.volumeUl <= 15)) return '[LOW]';
+    if (tube.ownerHasLeftLab) return '[ALUMNI]';
+    if (tube.isCommunal) return '[COM]';
+    return '';
+  }
+
+  /**
+   * Renders the accessible toolbar, visual coordinate grid, and triggers DOM listeners.
+   * @role Grid & Toolbar Renderer
+   * @returns {void}
+   */
+  _parseDimensions(dimensions) {
+    const raw = String(dimensions || '9x9').trim().toLowerCase().replace(/\s+/g, '_');
+    const presets = {
+      'half': [5, 9],
+      'half_box': [5, 9],
+      'half-box': [5, 9],
+      'halfbox': [5, 9],
+      'half_9x9': [5, 9],
+      'half_10x10': [5, 10],
+      'tray': [4, 6],
+      '6-well': [2, 3],
+      '6_well': [2, 3],
+      '12-well': [3, 4],
+      '12_well': [3, 4],
+      '24-well': [4, 6],
+      '24_well': [4, 6],
+      '24-tray': [4, 6],
+      '24_tray': [4, 6],
+      '48-well': [6, 8],
+      '48_well': [6, 8],
+      '48-tray': [6, 8],
+      '48_tray': [6, 8],
+      '96-well': [8, 12],
+      '96_well': [8, 12],
+      '96-tray': [8, 12],
+      '96_tray': [8, 12],
+      '384-well': [16, 24],
+      '384_well': [16, 24],
+      '384-tray': [16, 24],
+      '384_tray': [16, 24]
+    };
+    let rows = 9;
+    let cols = 9;
+    if (presets[raw]) {
+      [rows, cols] = presets[raw];
+    } else {
+      const m = raw.match(/^(\d+)x(\d+)$/);
+      if (m) {
+        rows = Math.max(1, Math.min(26, parseInt(m[1], 10) || 9));
+        cols = Math.max(1, Math.min(48, parseInt(m[2], 10) || 9));
+      } else {
+        throw new Error(`Invalid dimensions: ${dimensions}. Expected e.g. '9x9', '10x10', '5x9' (half-box), '4x6'/'24-well', '8x12'/'96-well'.`);
+      }
+    }
+    const rowLetters = Array.from({ length: rows }, (_v, i) => String.fromCharCode(65 + i));
+    return { key: `${rows}x${cols}`, rows, cols, rowLetters };
+  }
+
+  render() {
+    this._ensureAccessibleStyles();
+    this.container.innerHTML = '';
+    if (this._colorblindSafe) {
+      this.container.classList.add('freezer-cb-safe');
+    } else {
+      this.container.classList.remove('freezer-cb-safe');
+    }
+
+    const liveRegion = document.createElement('div');
+    liveRegion.className = 'sr-only';
+    liveRegion.setAttribute('aria-live', 'polite');
+    liveRegion.setAttribute('aria-atomic', 'true');
+    this._liveRegion = liveRegion;
+    this.container.appendChild(liveRegion);
+
+    const printBanner = document.createElement('div');
+    printBanner.className = 'freezer-print-header';
+    printBanner.style.display = 'none';
+    printBanner.textContent = `${this.activeBox.boxLabel || this.activeBox.name} (${this.activeBox.id}) — ${this.activeBox.locationPath}`;
+    this.container.appendChild(printBanner);
+
+    const accent = this._colorAccentHex(this.activeBox.colorTag);
+    const toolbar = document.createElement('div');
+    toolbar.className = 'freezer-toolbar';
+    toolbar.setAttribute('role', 'region');
+    toolbar.setAttribute('aria-label', 'Freezer Box Controls and Search');
+    toolbar.style.cssText = `display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:12px; padding:10px 12px; border:1px solid var(--border); border-left:4px solid ${accent}; border-radius:8px; background:var(--bg-surface, var(--bg-app));`;
+
+    const leftGroup = document.createElement('div');
+    leftGroup.style.cssText = 'display:flex; flex-wrap:wrap; gap:8px; align-items:center;';
+
+    const boxTitle = document.createElement('span');
+    boxTitle.style.cssText = 'font-weight:700; font-size:0.95rem;';
+    boxTitle.textContent = `${this.activeBox.boxLabel || this.activeBox.name} (${this.activeBox.id})`;
+    leftGroup.appendChild(boxTitle);
+
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'input input-sm';
+    searchInput.id = 'freezer-tube-search';
+    searchInput.setAttribute('aria-label', 'Search tubes by name, alias, cycle, sequence, owner, or custom field');
+    searchInput.placeholder = 'Search name, alias, cycle, seq, field...';
+    searchInput.value = this._searchQuery || '';
+    searchInput.style.cssText = 'min-width:220px; padding:4px 8px; font-size:0.85rem;';
+    searchInput.addEventListener('input', (ev) => {
+      this._searchQuery = ev.target.value || '';
+      this._applySearchHighlight();
+    });
+    leftGroup.appendChild(searchInput);
+
+    for (const [fKey, fLabel] of [
+      ['all', 'All'],
+      ['communal', 'Communal Only'],
+      ['mine', 'My Tubes'],
+      ['alumni', 'Alumni / Left Lab']
+    ]) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `btn btn-outline btn-sm ${this._ownerFilter === fKey ? 'freezer-chip-active' : ''}`;
+      chip.textContent = fLabel;
+      chip.setAttribute('aria-pressed', this._ownerFilter === fKey ? 'true' : 'false');
+      chip.addEventListener('click', () => {
+        this._ownerFilter = fKey;
+        this.render();
+      });
+      leftGroup.appendChild(chip);
+    }
+
+    const rightGroup = document.createElement('div');
+    rightGroup.style.cssText = 'display:flex; flex-wrap:wrap; gap:6px; align-items:center;';
+
+    const btnCb = document.createElement('button');
+    btnCb.type = 'button';
+    btnCb.id = 'btn-toggle-colorblind-safe';
+    btnCb.className = `btn btn-outline btn-sm ${this._colorblindSafe ? 'freezer-chip-active' : ''}`;
+    btnCb.textContent = this._colorblindSafe ? 'Okabe-Ito Palette: ON' : 'Colorblind-Safe';
+    btnCb.setAttribute('aria-pressed', this._colorblindSafe ? 'true' : 'false');
+    btnCb.addEventListener('click', () => {
+      this._colorblindSafe = !this._colorblindSafe;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('biolabcalc_cb_safe', this._colorblindSafe ? '1' : '0');
+      }
+      this.render();
+      this._announce(`Colorblind-safe Okabe-Ito mode ${this._colorblindSafe ? 'enabled' : 'disabled'}.`);
+    });
+    rightGroup.appendChild(btnCb);
+
+    const btnLogTube = document.createElement('button');
+    btnLogTube.type = 'button';
+    btnLogTube.id = 'btn-open-log-tube-modal';
+    btnLogTube.className = 'btn btn-primary btn-sm';
+    btnLogTube.textContent = '+ Log Tube / Reagent';
+    btnLogTube.addEventListener('click', () => this._openLogTubeModal(btnLogTube));
+    rightGroup.appendChild(btnLogTube);
+
+    const client = this.options.apiClient;
+    const boxExcelUrl = (client && typeof client.getBoxExcelUrl === 'function')
+      ? client.getBoxExcelUrl(this.activeBox.id)
+      : `/api/v1/inventory/boxes/${encodeURIComponent(this.activeBox.id)}/export/excel`;
+    const reagentsExcelUrl = (client && typeof client.getGeneralReagentsExcelUrl === 'function')
+      ? client.getGeneralReagentsExcelUrl()
+      : '/api/v1/inventory/export/general-reagents/excel';
+    const allExcelUrl = (client && typeof client.getInventoryExcelUrl === 'function')
+      ? client.getInventoryExcelUrl()
+      : '/api/v1/inventory/export/excel';
+
+    for (const [id, label, href] of [
+      ['btn-download-box-xlsx', 'Download Box Sheet (.xlsx)', boxExcelUrl],
+      ['btn-download-reagents-xlsx', 'General Reagents (.xlsx)', reagentsExcelUrl],
+      ['btn-export-all-xlsx', 'Export All (.xlsx)', allExcelUrl]
+    ]) {
+      const linkBtn = document.createElement('a');
+      linkBtn.id = id;
+      linkBtn.className = 'btn btn-outline btn-sm';
+      linkBtn.href = href;
+      linkBtn.setAttribute('download', '');
+      linkBtn.textContent = label;
+      rightGroup.appendChild(linkBtn);
+    }
+
+    const excelInput = document.createElement('input');
+    excelInput.type = 'file';
+    excelInput.id = 'freezer-import-xlsx-input';
+    excelInput.accept = '.xlsx,.xlsm';
+    excelInput.style.display = 'none';
+    excelInput.addEventListener('change', async (ev) => {
+      const file = ev.target && ev.target.files && ev.target.files[0];
+      if (!file || !client || typeof client.importExcel !== 'function') return;
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 8192) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        }
+        const b64 = btoa(bin);
+        const res = await client.importExcel(b64, { conflict_policy: 'upsert', auto_register_sequences: true });
+        const stats = res && res.import_stats ? res.import_stats : {};
+        await this.hydrateFromBackend(this.activeBox.id);
+        this._announce(`Synced Excel sheet: ${stats.inserted || 0} inserted, ${stats.updated || 0} updated.`);
+      } catch (err) {
+        console.warn('[FreezerGrid] Failed to import Excel sheet:', err);
+        this._announce(`Excel import failed: ${err && err.message ? err.message : 'invalid file'}`);
+      } finally {
+        excelInput.value = '';
+      }
+    });
+    rightGroup.appendChild(excelInput);
+
+    const btnImportXlsx = document.createElement('button');
+    btnImportXlsx.type = 'button';
+    btnImportXlsx.id = 'btn-import-xlsx';
+    btnImportXlsx.className = 'btn btn-outline btn-sm';
+    btnImportXlsx.textContent = 'Sync Excel (.xlsx) -> DB';
+    btnImportXlsx.addEventListener('click', () => excelInput.click());
+    rightGroup.appendChild(btnImportXlsx);
+
+    toolbar.appendChild(leftGroup);
+    toolbar.appendChild(rightGroup);
+    this.container.appendChild(toolbar);
+
+    const parsedDims = this._parseDimensions(this.options.boxDimensions);
+    const rowLetters = parsedDims.rowLetters;
+    const colCount = parsedDims.cols;
 
     const gridWrapper = document.createElement('div');
-    gridWrapper.className = `box-grid-container ${is10x10 ? 'box-grid-10x10' : 'box-grid-9x9'}`;
+    gridWrapper.className = `box-grid-container box-grid-${parsedDims.key}`;
+    gridWrapper.style.gridTemplateColumns = `repeat(${colCount}, minmax(44px, 1fr))`;
+    gridWrapper.setAttribute('role', 'grid');
+    gridWrapper.setAttribute('aria-label', `${this.activeBox.boxLabel || this.activeBox.name} ${rowLetters.length} by ${colCount} Storage Grid`);
 
-    for (const row of rowLetters) {
+    for (let rIdx = 0; rIdx < rowLetters.length; rIdx++) {
+      const row = rowLetters[rIdx];
+      const rowEl = document.createElement('div');
+      rowEl.setAttribute('role', 'row');
+      rowEl.style.display = 'contents';
       for (let col = 1; col <= colCount; col++) {
         const coord = `${row}${col}`;
         const slotEl = document.createElement('div');
         slotEl.className = 'grid-cell-slot';
+        slotEl.setAttribute('role', 'gridcell');
+        slotEl.setAttribute('tabindex', coord === this._focusedCoord ? '0' : '-1');
         slotEl.dataset.coord = coord;
-        slotEl.textContent = coord;
+        slotEl.dataset.rowIdx = String(rIdx);
+        slotEl.dataset.colIdx = String(col - 1);
 
         const tube = this.activeBox.tubes.get(coord);
         if (tube) {
           slotEl.classList.add(`type-${tube.sampleType}`);
-          slotEl.title = `${coord}: ${tube.sampleName} (${tube.concentration} ${tube.concentrationUnits})`;
+          const badge = this._tubeStatusTag(tube);
+          slotEl.textContent = badge ? `${coord} ${badge}` : coord;
+          const ownLabel = tube.ownerId ? `, Owner ${tube.ownerId}` : '';
+          const commLabel = tube.isCommunal ? ', Communal' : ', Personal';
+          slotEl.setAttribute('aria-label', `Well ${coord}: ${tube.sampleName}, ${tube.volumeUl} ${tube.volumeUnit}${ownLabel}${commLabel}`);
+          slotEl.title = `${coord}: ${tube.sampleName} (${tube.concentration} ${tube.concentrationUnits}) ${badge}`.trim();
         } else {
+          slotEl.textContent = coord;
+          slotEl.setAttribute('aria-label', `Well ${coord}: Empty`);
           slotEl.title = `${coord}: Empty Well`;
         }
 
-        slotEl.addEventListener('click', () => this._handleSlotClick(coord));
-        gridWrapper.appendChild(slotEl);
+        slotEl.addEventListener('click', () => {
+          this._focusedCoord = coord;
+          this._handleSlotClick(coord);
+        });
+        slotEl.addEventListener('keydown', (ev) => this._handleGridKeyDown(ev, rIdx, col - 1, rowLetters, colCount));
+        rowEl.appendChild(slotEl);
       }
+      gridWrapper.appendChild(rowEl);
     }
 
     this.container.appendChild(gridWrapper);
+    this._applySearchHighlight();
+  }
+
+  _handleGridKeyDown(ev, rIdx, cIdx, rowLetters, colCount) {
+    let nr = rIdx;
+    let nc = cIdx;
+    if (ev.key === 'ArrowRight') nc = Math.min(colCount - 1, cIdx + 1);
+    else if (ev.key === 'ArrowLeft') nc = Math.max(0, cIdx - 1);
+    else if (ev.key === 'ArrowDown') nr = Math.min(rowLetters.length - 1, rIdx + 1);
+    else if (ev.key === 'ArrowUp') nr = Math.max(0, rIdx - 1);
+    else if (ev.key === 'Home') nc = 0;
+    else if (ev.key === 'End') nc = colCount - 1;
+    else if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      this._handleSlotClick(`${rowLetters[rIdx]}${cIdx + 1}`);
+      return;
+    } else {
+      return;
+    }
+    ev.preventDefault();
+    const nextCoord = `${rowLetters[nr]}${nc + 1}`;
+    this._focusedCoord = nextCoord;
+    const allCells = this.container.querySelectorAll('.grid-cell-slot');
+    for (const cell of allCells) {
+      const isTarget = cell.dataset.coord === nextCoord;
+      cell.setAttribute('tabindex', isTarget ? '0' : '-1');
+      if (isTarget) cell.focus();
+    }
+  }
+
+  _applySearchHighlight() {
+    const q = (this._searchQuery || '').trim();
+    const hasFilter = Boolean(q) || this._ownerFilter !== 'all';
+    const cells = this.container.querySelectorAll('.grid-cell-slot');
+    let matchCount = 0;
+    for (const cell of cells) {
+      const coord = cell.dataset.coord;
+      const tube = this.activeBox.tubes.get(coord);
+      if (!hasFilter) {
+        cell.style.opacity = '';
+        cell.style.outline = '';
+        continue;
+      }
+      if (tube && this._tubeMatchesQuery(tube, q)) {
+        matchCount += 1;
+        cell.style.opacity = '1';
+        cell.style.outline = '2px solid var(--accent, #2563eb)';
+      } else {
+        cell.style.opacity = '0.28';
+        cell.style.outline = '';
+      }
+    }
+    if (hasFilter) {
+      this._announce(`${matchCount} matching tube${matchCount === 1 ? '' : 's'} highlighted.`);
+    }
+  }
+
+  _openLogTubeModal(triggerEl = null) {
+    const existing = document.getElementById('biolabcalc-log-tube-modal');
+    if (existing) existing.remove();
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'biolabcalc-log-tube-modal';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-label', `Log Tube or Reagent in ${this.activeBox.id}`);
+    backdrop.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.55); display:flex; align-items:center; justify-content:center; z-index:9999; padding:16px;';
+
+    const modal = document.createElement('div');
+    modal.style.cssText = 'background:var(--bg-surface, #fff); color:var(--text-primary, #111); border-radius:10px; max-width:560px; width:100%; max-height:90vh; overflow-y:auto; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.3); border:1px solid var(--border, #e2e8f0);';
+    modal.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0; font-size:1.05rem;">Log Tube / Reagent (${this._escapeHtml(this.activeBox.id)})</h3>
+        <button type="button" id="modal-close-tube-log" class="btn btn-outline btn-sm">Close</button>
+      </div>
+      <form id="form-log-tube" style="display:grid; gap:10px;">
+        <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
+          <label style="font-size:0.8rem;">Sample / Reagent Name * (shorthand OK)
+            <input name="sample_name" required placeholder="e.g. 10% APS or 6X DNA Loading Dye" style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+          <label style="font-size:0.8rem;">Category / Type
+            <input name="sample_type" value="General" style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <label style="font-size:0.8rem;">Alternate Names (comma separated)
+            <input name="alt_names" placeholder="aka, alias..." style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+          <label style="font-size:0.8rem;">Cycle / Round #
+            <input name="cycle_number" placeholder="e.g. R5" style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px;">
+          <label style="font-size:0.8rem;">Slot (e.g. A1)
+            <input name="slot" value="A1" style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+          <label style="font-size:0.8rem;">Aliquots
+            <input name="aliquots" type="number" min="1" max="50" value="1" style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+          <label style="font-size:0.8rem;">Volume
+            <input name="volume_ul" type="number" step="any" placeholder="100" style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+          <label style="font-size:0.8rem;">Unit
+            <select name="volume_unit" style="width:100%; padding:6px; margin-top:3px;">
+              <option value="uL">uL</option>
+              <option value="mL">mL</option>
+              <option value="L">L</option>
+            </select>
+          </label>
+        </div>
+        <label style="font-size:0.8rem;">Buffer Composition / Notes
+          <input name="composition_summary" placeholder="e.g. 50 mM Tris pH 8.0, 150 mM NaCl" style="width:100%; padding:6px; margin-top:3px;" />
+        </label>
+        <label style="font-size:0.8rem;">Sequence (optional DNA/RNA/protein)
+          <textarea name="sequence" rows="2" placeholder="ACGT..." style="width:100%; padding:6px; margin-top:3px; font-family:var(--font-mono);"></textarea>
+        </label>
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <span style="font-size:0.8rem; font-weight:600;">Custom Metadata Fields</span>
+            <button type="button" id="btn-add-custom-field-row" class="btn btn-outline btn-sm">+ Add Custom Field</button>
+          </div>
+          <div id="custom-fields-rows" style="display:grid; gap:6px;"></div>
+        </div>
+        <div id="log-tube-modal-error" style="color:var(--fail, #dc2626); font-size:0.8rem;"></div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
+          <button type="button" id="modal-cancel-tube-log" class="btn btn-outline btn-sm">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save to Freezer Box</button>
+        </div>
+      </form>
+    `;
+
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    const close = () => {
+      document.removeEventListener('keydown', onModalKey);
+      backdrop.remove();
+      if (triggerEl && typeof triggerEl.focus === 'function') triggerEl.focus();
+    };
+    const onModalKey = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        close();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        const focusables = Array.from(modal.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter((el) => !el.disabled);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus();
+        } else if (!ev.shiftKey && document.activeElement === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onModalKey);
+    modal.querySelector('#modal-close-tube-log').addEventListener('click', close);
+    modal.querySelector('#modal-cancel-tube-log').addEventListener('click', close);
+    const firstInput = modal.querySelector('input[name="sample_name"]');
+    if (firstInput) firstInput.focus();
+
+    const cfContainer = modal.querySelector('#custom-fields-rows');
+    modal.querySelector('#btn-add-custom-field-row').addEventListener('click', () => {
+      const row = document.createElement('div');
+      row.className = 'custom-field-pair';
+      row.style.cssText = 'display:grid; grid-template-columns:1fr 1fr auto; gap:6px;';
+      row.innerHTML = `
+        <input type="text" class="cf-key" placeholder="Field key (e.g. target)" style="padding:5px;" />
+        <input type="text" class="cf-val" placeholder="Value (e.g. GluK2)" style="padding:5px;" />
+        <button type="button" class="btn btn-outline btn-sm cf-del">×</button>
+      `;
+      row.querySelector('.cf-del').addEventListener('click', () => row.remove());
+      cfContainer.appendChild(row);
+    });
+
+    modal.querySelector('#form-log-tube').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const form = ev.target;
+      const customFields = {};
+      for (const pair of cfContainer.querySelectorAll('.custom-field-pair')) {
+        const k = pair.querySelector('.cf-key').value.trim();
+        const v = pair.querySelector('.cf-val').value.trim();
+        if (k) customFields[k] = v;
+      }
+      const volRaw = form.volume_ul.value.trim();
+      const aliquots = Math.max(1, parseInt(form.aliquots.value || '1', 10) || 1);
+      const startSlot = (form.slot.value || 'A1').trim().toUpperCase();
+      const basePayload = {
+        box_id: this.activeBox.id,
+        box_label: this.activeBox.boxLabel || this.activeBox.name,
+        sample_name: form.sample_name.value.trim(),
+        sample_type: form.sample_type.value.trim() || 'General',
+        alt_names: form.alt_names.value ? form.alt_names.value.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        cycle_number: form.cycle_number.value.trim() || null,
+        volume_ul: volRaw ? parseFloat(volRaw) : null,
+        volume_unit: form.volume_unit.value,
+        composition_summary: form.composition_summary.value.trim() || null,
+        sequence: form.sequence.value.trim() || null,
+        custom_fields: customFields
+      };
+      try {
+        if (this.options.apiClient) {
+          if (aliquots > 1 && typeof this.options.apiClient.placeAliquots === 'function') {
+            const slots = [];
+            const rowCode = startSlot.charCodeAt(0) || 65;
+            const colStart = parseInt(startSlot.slice(1) || '1', 10) || 1;
+            const gridDims = this._parseDimensions(this.options.boxDimensions);
+            const maxCols = gridDims.cols;
+            const maxSlots = gridDims.rows * maxCols;
+            const startIdx = (rowCode - 65) * maxCols + (colStart - 1);
+            if (startIdx < 0 || startIdx >= maxSlots || startIdx + aliquots > maxSlots) {
+              throw new Error(`Requested ${aliquots} aliquot slots starting at ${startSlot} exceed ${gridDims.key} capacity (${maxSlots} slots).`);
+            }
+            for (let i = 0; i < aliquots; i++) {
+              const pos = startIdx + i;
+              const r = String.fromCharCode(65 + Math.floor(pos / maxCols));
+              const c = (pos % maxCols) + 1;
+              slots.push(`${r}${c}`);
+            }
+            await this.options.apiClient.placeAliquots(Object.assign({ slots }, basePayload));
+          } else {
+            await this.options.apiClient.placeTube(Object.assign({ slot: startSlot }, basePayload));
+          }
+          await this.hydrateFromBackend(this.activeBox.id);
+        } else {
+          this.activeBox.tubes.set(startSlot, Object.assign({ tubeId: startSlot, boxPosition: startSlot, sampleName: basePayload.sample_name, sampleType: basePayload.sample_type }, basePayload));
+          this.render();
+        }
+        close();
+      } catch (err) {
+        modal.querySelector('#log-tube-modal-error').textContent = (err && err.message) ? err.message : 'Failed to save tube';
+      }
+    });
   }
 
   /**
@@ -352,21 +996,44 @@ export class FreezerGrid {
       const concEsc = this._escapeHtml(tube.concentration);
       const unitsEsc = this._escapeHtml(tube.concentrationUnits);
       const volEsc = this._escapeHtml(tube.volumeUl);
+      const volUnitEsc = this._escapeHtml(tube.volumeUnit || 'µL');
       const ftEsc = this._escapeHtml(tube.freezeThawCycles);
       const maxFtEsc = this._escapeHtml(tube.maxFreezeThaw);
       const tempEsc = this._escapeHtml(tube.storageTemp);
+      const altNamesEsc = (tube.altNames && tube.altNames.length)
+        ? `<div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">Aliases: ${this._escapeHtml(tube.altNames.join(', '))}</div>`
+        : '';
+      const cycleBadgeEsc = tube.cycleNumber
+        ? `<span class="badge" style="margin-left:6px; font-size:0.75rem;">${this._escapeHtml(tube.cycleNumber)}</span>`
+        : '';
+      const compHtml = tube.compositionSummary
+        ? `<div style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:8px;"><strong>Composition:</strong> ${this._escapeHtml(tube.compositionSummary)}</div>`
+        : '';
+      const bufferMathHtml = (tube.workingVolume1xMl != null || tube.loadingBufferAddPer10ulUl != null)
+        ? `<div style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:8px;">${tube.workingVolume1xMl != null ? `1X Working Vol: <strong>${this._escapeHtml(tube.workingVolume1xMl)} mL</strong> ` : ''}${tube.loadingBufferAddPer10ulUl != null ? `• Add <strong>${this._escapeHtml(tube.loadingBufferAddPer10ulUl)} µL</strong> per 10 µL sample` : ''}</div>`
+        : '';
+      const cfEntries = Object.entries(tube.customFields || {});
+      const customFieldsHtml = cfEntries.length
+        ? '<div style="font-size:0.8rem; margin-bottom:10px;"><strong>Custom Fields:</strong> '
+          + cfEntries.map(([k, v]) => `${this._escapeHtml(k)}=${this._escapeHtml(v)}`).join(' • ')
+          + '</div>'
+        : '';
 
       drawerBody.innerHTML = `
         <div style="margin-bottom: 16px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <span class="badge badge-info" style="font-size:0.8rem;">${sampleTypeEsc}</span>
+            <span><span class="badge badge-info" style="font-size:0.8rem;">${sampleTypeEsc}</span>${cycleBadgeEsc}</span>
             <span style="font-family:var(--font-mono); font-size:0.8rem; color:var(--text-muted);">${tubeIdEsc}</span>
           </div>
           <div style="font-size:1.15rem; font-weight:700; color:var(--text-primary); margin-bottom:4px;">
             ${sampleNameEsc}
           </div>
+          ${altNamesEsc}
           <div style="font-size:0.85rem; color:var(--text-muted);">${locationPathEsc} • Well <strong>${boxPosEsc}</strong></div>
         </div>
+        ${compHtml}
+        ${bufferMathHtml}
+        ${customFieldsHtml}
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px;">
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
@@ -378,7 +1045,7 @@ export class FreezerGrid {
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
             <div style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">Remaining Volume</div>
             <div style="font-size:1.1rem; font-weight:700; font-family:var(--font-mono); color:var(--text-primary);">
-              ${volEsc} µL
+              ${volEsc} ${volUnitEsc}
             </div>
           </div>
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
@@ -416,7 +1083,24 @@ export class FreezerGrid {
       // Bind button events inside drawer
       const btnDecVol = drawerBody.querySelector('#btn-decrement-volume');
       if (btnDecVol) {
-        btnDecVol.addEventListener('click', () => {
+        btnDecVol.addEventListener('click', async () => {
+          if (this.options.apiClient && typeof this.options.apiClient.consumeTube === 'function' && tube.tubeId) {
+            try {
+              const res = await this.options.apiClient.consumeTube(tube.tubeId, {
+                volume_ul: 10,
+                increment_freeze_thaw: true
+              });
+              if (res && res.tube) {
+                tube.volumeUl = res.tube.volume_ul ?? Math.max(0, (tube.volumeUl || 0) - 10);
+                tube.freezeThawCycles = res.tube.freeze_thaw_cycles ?? (tube.freezeThawCycles + 1);
+              }
+            } catch (_err) {
+              // Fallback to local update if offline
+              if (tube.volumeUl >= 10) tube.volumeUl -= 10;
+            }
+            this.displayTubeLineage(tube);
+            return;
+          }
           if (tube.volumeUl >= 10) {
             tube.volumeUl -= 10;
             this.displayTubeLineage(tube);
@@ -472,10 +1156,9 @@ export class FreezerGrid {
    * @returns {void}
    */
   setDimensions(dimensions) {
-    if (dimensions !== '9x9' && dimensions !== '10x10') {
-      throw new Error(`Invalid dimensions: ${dimensions}. Expected '9x9' or '10x10'.`);
-    }
-    this.options.boxDimensions = dimensions;
+    const parsed = this._parseDimensions(dimensions);
+    this.options.boxDimensions = parsed.key;
+    this.activeBox.dimensions = parsed.key;
     this.render();
   }
 

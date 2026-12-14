@@ -206,6 +206,13 @@ class SQLiteStore:
                 cur = conn.execute("DELETE FROM kv_store WHERE key = ?;", (key,))
                 return cur.rowcount > 0
 
+    def data_version(self) -> int:
+        """Return SQLite PRAGMA data_version to detect commits by other processes."""
+        with self._lock:
+            conn = self._get_connection()
+            row = conn.execute("PRAGMA data_version;").fetchone()
+            return int(row[0]) if row else 0
+
     def close(self) -> None:
         """Close active database connection if open."""
         with self._lock:
@@ -236,12 +243,22 @@ def get_sqlite_store(db_path: Optional[Union[str, Path]] = None) -> SQLiteStore:
             return SQLiteStore(db_path)
         current_expected_path = str(get_profile_dir() / "eln_lims.db")
         if _GLOBAL_STORE is None or (not _GLOBAL_STORE._is_memory and _GLOBAL_STORE._db_path != current_expected_path):
+            if _GLOBAL_STORE is not None:
+                try:
+                    _GLOBAL_STORE.close()
+                except Exception:
+                    pass
             _GLOBAL_STORE = SQLiteStore(current_expected_path)
         return _GLOBAL_STORE
 
 
 def reset_sqlite_store() -> None:
-    """Reset the global singleton SQLite store instance."""
+    """Close and reset the global singleton SQLite store instance."""
     global _GLOBAL_STORE
     with _STORE_LOCK:
-        _GLOBAL_STORE = None
+        if _GLOBAL_STORE is not None:
+            try:
+                _GLOBAL_STORE.close()
+            except Exception:
+                pass
+            _GLOBAL_STORE = None

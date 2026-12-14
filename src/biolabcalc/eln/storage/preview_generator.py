@@ -7,6 +7,7 @@ images, 16-bit gel scans, electrophysiology sweeps, and chromatography traces.
 
 from __future__ import annotations
 
+import html
 import io
 import math
 from dataclasses import dataclass
@@ -391,7 +392,7 @@ class PreviewGenerator:
                     )
                     if label:
                         svg_lines.append(
-                            f'  <text x="{px:.2f}" y="{margin_top + 14}" fill="#fb7185" font-size="9" text-anchor="middle" font-weight="600">{label}</text>'
+                            f'  <text x="{px:.2f}" y="{margin_top + 14}" fill="#fb7185" font-size="9" text-anchor="middle" font-weight="600">{html.escape(str(label), quote=True)}</text>'
                         )
 
         # Plot each series
@@ -414,26 +415,27 @@ class PreviewGenerator:
         # Title & Axis labels
         if title:
             svg_lines.append(
-                f'  <text x="{margin_left}" y="28" fill="#f8fafc" font-size="14" font-weight="600">{title}</text>'
+                f'  <text x="{margin_left}" y="28" fill="#f8fafc" font-size="14" font-weight="600">{html.escape(str(title), quote=True)}</text>'
             )
         svg_lines.append(
-            f'  <text x="{margin_left + plot_w // 2}" y="{height - 12}" fill="#cbd5e1" font-size="12" text-anchor="middle">{x_label}</text>'
+            f'  <text x="{margin_left + plot_w // 2}" y="{height - 12}" fill="#cbd5e1" font-size="12" text-anchor="middle">{html.escape(str(x_label), quote=True)}</text>'
         )
         svg_lines.append(
-            f'  <text x="18" y="{margin_top + plot_h // 2}" fill="#cbd5e1" font-size="12" text-anchor="middle" transform="rotate(-90 18 {margin_top + plot_h // 2})">{y_label}</text>'
+            f'  <text x="18" y="{margin_top + plot_h // 2}" fill="#cbd5e1" font-size="12" text-anchor="middle" transform="rotate(-90 18 {margin_top + plot_h // 2})">{html.escape(str(y_label), quote=True)}</text>'
         )
 
         # Legend in top right
         leg_x = margin_left + plot_w - 10
         leg_y = 26
         for name, color in reversed(legend_items):
+            safe_name = html.escape(str(name), quote=True)
             svg_lines.append(
                 f'  <circle cx="{leg_x}" cy="{leg_y - 4}" r="4" fill="{color}" />'
             )
             svg_lines.append(
-                f'  <text x="{leg_x - 8}" y="{leg_y}" fill="#e2e8f0" font-size="11" text-anchor="end">{name}</text>'
+                f'  <text x="{leg_x - 8}" y="{leg_y}" fill="#e2e8f0" font-size="11" text-anchor="end">{safe_name}</text>'
             )
-            leg_x -= (len(name) * 7 + 25)
+            leg_x -= (len(str(name)) * 7 + 25)
 
         svg_lines.append("</svg>")
         svg_bytes = "\n".join(svg_lines).encode("utf-8")
