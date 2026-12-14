@@ -21,6 +21,40 @@ EXPECTED_CATEGORIES = {
     "molecule": 16,
     "badge": 18,
 }
+V310_PLURAL_CATEGORIES = {
+    "containers": "containers",
+    "vessels": "vessels",
+    "units": "units",
+    "badges": "badges",
+}
+V310_ASSET_PATHS = frozenset(
+    {
+        "containers/cryo_unipuck_16slot.svg",
+        "containers/cryo_autogrid_box_4slot.svg",
+        "containers/qpcr_optical_plate_96.svg",
+        "containers/crystal_sitting_drop_tray.svg",
+        "vessels/amicon_spin_concentrator.svg",
+        "vessels/fplc_sec_column.svg",
+        "vessels/spr_sensor_chip.svg",
+        "units/desiccator_cabinet.svg",
+        "badges/badge_dmso_hygroscopic.svg",
+        "badges/badge_ft_warning.svg",
+        "badges/badge_ft_critical.svg",
+        "badges/badge_qc_purified_pass.svg",
+        "badges/badge_sync_online.svg",
+        "badges/badge_sync_offline_pending.svg",
+        "badges/badge_sync_error.svg",
+        "badges/badge_qr_cryo_label.svg",
+        "badges/badge_readonly_safe.svg",
+        "badges/badge_write_mode_live.svg",
+        "badges/badge_communal_stock.svg",
+        "badges/badge_personal_tube.svg",
+        "badges/badge_alumni_handoff.svg",
+        "badges/badge_audit_verified.svg",
+        "badges/badge_dry_run_preview.svg",
+        "badges/badge_beginner_tooltip_help.svg",
+    }
+)
 
 
 def _strip_tag(tag: str) -> str:
@@ -32,8 +66,8 @@ class TestVisualInventoryAssets(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8")) if MANIFEST_PATH.is_file() else None
 
-    def _iter_asset_records(self):
-        if self.manifest is not None:
+    def _iter_asset_records(self, force_disk_fallback: bool = False):
+        if self.manifest is not None and not force_disk_fallback:
             records = []
             for a in self.manifest["assets"]:
                 if "subdir" in a:
@@ -54,9 +88,26 @@ class TestVisualInventoryAssets(unittest.TestCase):
         }
         records = []
         for svg_path in sorted(ASSET_ROOT.rglob("*.svg")):
+            rel_posix = svg_path.relative_to(ASSET_ROOT).as_posix()
             subdir = svg_path.parent.name
-            cat, vb = subdir_map[subdir]
-            records.append((svg_path, {"subdir": subdir, "filename": svg_path.name, "category": cat, "viewBox": vb}))
+            if rel_posix in V310_ASSET_PATHS:
+                records.append(
+                    (
+                        svg_path,
+                        {
+                            "path": rel_posix,
+                            "subdir": subdir,
+                            "filename": svg_path.name,
+                            "category": V310_PLURAL_CATEGORIES[subdir],
+                            "added_in": "3.1.0",
+                        },
+                    )
+                )
+            else:
+                cat, vb = subdir_map[subdir]
+                records.append(
+                    (svg_path, {"subdir": subdir, "filename": svg_path.name, "category": cat, "viewBox": vb})
+                )
         return records
 
     def test_manifest_counts_and_files_exist(self) -> None:
@@ -204,6 +255,25 @@ class TestVisualInventoryAssets(unittest.TestCase):
         self.assertIn("Pillow>=9.0.0", text)
         self.assertIn('"*.svg"', text)
         self.assertIn('"*.json"', text)
+
+    def test_ci_disk_fallback_matches_clean_checkout_without_manifest(self) -> None:
+        fallback_records = self._iter_asset_records(force_disk_fallback=True)
+        self.assertEqual(len(fallback_records), 200)
+        v300_vessels = [a for _, a in fallback_records if a["category"] == "vessel"]
+        v300_units = [a for _, a in fallback_records if a["category"] == "storage_unit"]
+        v310_items = [a for _, a in fallback_records if a.get("added_in") == "3.1.0"]
+        self.assertEqual(len(v300_vessels), 90)
+        self.assertEqual(len(v300_units), 12)
+        self.assertEqual(len(v310_items), 24)
+        # Verify the exact metadata/viewBox checks pass even with self.manifest temporarily None
+        orig_manifest = self.manifest
+        try:
+            type(self).manifest = None
+            self.test_all_124_svgs_parse_cleanly_and_have_no_id_collisions()
+            self.test_vessel_svgs_have_calibration_attributes_and_liquid_layers()
+            self.test_units_containers_instruments_molecules_and_badges_metadata()
+        finally:
+            type(self).manifest = orig_manifest
 
 
 if __name__ == "__main__":
