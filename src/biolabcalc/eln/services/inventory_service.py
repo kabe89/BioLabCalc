@@ -537,26 +537,27 @@ class InventoryService:
     def import_state_dict(self, state: Dict[str, Any]) -> None:
         with self._lock:
             store = self._sync_store()
-            for r_data in state.get("rooms", []):
-                r = Room(**r_data)
-                self._rooms[r.room_id] = r
-                store.put_entity("inventory_room", r.room_id, r.to_dict())
-            for u_data in state.get("units", []):
-                u = StorageUnit(**u_data)
-                self._units[u.unit_id] = u
-                store.put_entity("inventory_unit", u.unit_id, u.to_dict())
-            for rk_data in state.get("racks", []):
-                rk = Rack(**rk_data)
-                self._racks[rk.rack_id] = rk
-                store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
-            for b_data in state.get("boxes", []):
-                b = Box.from_dict(b_data)
-                self._boxes[b.box_id] = b
-                store.put_entity("inventory_box", b.box_id, b.to_dict())
-            for t_data in state.get("tubes", []):
-                t = Tube.from_dict(t_data)
-                self._tubes[t.tube_id] = t
-                store.put_entity("inventory_tube", t.tube_id, t.to_dict())
+            with self._transaction():
+                for r_data in state.get("rooms", []):
+                    r = Room(**r_data)
+                    self._rooms[r.room_id] = r
+                    store.put_entity("inventory_room", r.room_id, r.to_dict())
+                for u_data in state.get("units", []):
+                    u = StorageUnit(**u_data)
+                    self._units[u.unit_id] = u
+                    store.put_entity("inventory_unit", u.unit_id, u.to_dict())
+                for rk_data in state.get("racks", []):
+                    rk = Rack(**rk_data)
+                    self._racks[rk.rack_id] = rk
+                    store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
+                for b_data in state.get("boxes", []):
+                    b = Box.from_dict(b_data)
+                    self._boxes[b.box_id] = b
+                    store.put_entity("inventory_box", b.box_id, b.to_dict())
+                for t_data in state.get("tubes", []):
+                    t = Tube.from_dict(t_data)
+                    self._tubes[t.tube_id] = t
+                    store.put_entity("inventory_tube", t.tube_id, t.to_dict())
 
     def save_state(self, filepath: Optional[str] = None) -> str:
         """Persist inventory state atomically to disk."""
@@ -1334,11 +1335,16 @@ class InventoryService:
             self._batch_autosave_depth += 1
             try:
                 existing_communal_names: Dict[str, str] = {}
+                slot_lookup: Dict[Tuple[str, str], Tube] = {}
                 for t in self._tubes.values():
                     core = t.to_core_record()
                     if core.is_communal and t.sample_name:
                         existing_communal_names[t.sample_name.strip().lower()] = t.tube_id
+                    if t.box_id and t.slot:
+                        slot_lookup[(t.box_id, t.slot)] = t
 
+                staged_tubes: List[Tube] = []
+                now_iso = datetime.now(timezone.utc).isoformat()
                 for row in items:
                     bid = str(row.get("box_id") or "")
                     box = self._boxes.get(bid)
@@ -1355,14 +1361,8 @@ class InventoryService:
                         )
 
                     tid = str(row.get("tube_id") or "")
-                    existing = self._tubes.get(tid) if tid else None
-                    if existing is None:
-                        for cand in self._tubes.values():
-                            if cand.box_id == bid and cand.slot == slot_norm:
-                                existing = cand
-                                break
+                    existing = self._tubes.get(tid) if tid else slot_lookup.get((bid, slot_norm))
 
-                    now_iso = datetime.now(timezone.utc).isoformat()
                     vol_val = float(row.get("volume_ul") if row.get("volume_ul") is not None else 0.0)
                     if existing is not None:
                         merged = existing.to_dict()
@@ -1411,18 +1411,23 @@ class InventoryService:
                         )
                         inserted += 1
 
-                    self._tubes[tube_obj.tube_id] = tube_obj
-                    store.put_entity("inventory_tube", tube_obj.tube_id, tube_obj.to_dict())
-                    created_tubes.append(tube_obj.to_dict())
+                    slot_lookup[(bid, slot_norm)] = tube_obj
+                    staged_tubes.append(tube_obj)
 
-                self._record_inv_audit(
-                    store,
-                    action="BATCH_UPSERT",
-                    tube_id="batch",
-                    user_id=user_id,
-                    before=None,
-                    after={"inserted": inserted, "updated": updated},
-                )
+                with self._transaction():
+                    for tube_obj in staged_tubes:
+                        self._tubes[tube_obj.tube_id] = tube_obj
+                        store.put_entity("inventory_tube", tube_obj.tube_id, tube_obj.to_dict())
+                        created_tubes.append(tube_obj.to_dict())
+
+                    self._record_inv_audit(
+                        store,
+                        action="BATCH_UPSERT",
+                        tube_id="batch",
+                        user_id=user_id,
+                        before=None,
+                        after={"inserted": inserted, "updated": updated},
+                    )
             finally:
                 self._batch_autosave_depth -= 1
             self._auto_save()
@@ -1526,18 +1531,19 @@ class InventoryService:
                 raise KeyError(f"Target rack '{target_rack_id}' not found.")
             prev_rack_id = box.rack_id
             unit = self._units.get(target_rack.unit_id)
-            box.rack_id = target_rack_id
-            if unit and unit.unit_type:
-                box.temperature_target = unit.unit_type
-            store.put_entity("inventory_box", box_id, box.to_dict())
-            self._record_inv_audit(
-                store,
-                action="RELOCATE_BOX",
-                tube_id=box_id,
-                user_id=user_id,
-                before={"rack_id": prev_rack_id},
-                after={"rack_id": target_rack_id, "reason": reason},
-            )
+            with self._transaction():
+                box.rack_id = target_rack_id
+                if unit and unit.unit_type:
+                    box.temperature_target = unit.unit_type
+                store.put_entity("inventory_box", box_id, box.to_dict())
+                self._record_inv_audit(
+                    store,
+                    action="RELOCATE_BOX",
+                    tube_id=box_id,
+                    user_id=user_id,
+                    before={"rack_id": prev_rack_id},
+                    after={"rack_id": target_rack_id, "reason": reason},
+                )
             self._auto_save()
             return {"box": box.to_dict(), "previous_rack_id": prev_rack_id, "target_rack_id": target_rack_id}
 
@@ -1562,43 +1568,45 @@ class InventoryService:
                 if not saved:
                     raise KeyError(f"No active defrost transfer map found for unit '{source_unit_id}'.")
                 moved_count = 0
-                for bid, orig_rack_id in (saved.get("box_rack_map") or {}).items():
-                    if bid in self._boxes and orig_rack_id in self._racks:
-                        self._boxes[bid].rack_id = orig_rack_id
-                        self._boxes[bid].temperature_target = self._units[source_unit_id].unit_type
-                        store.put_entity("inventory_box", bid, self._boxes[bid].to_dict())
-                        moved_count += 1
-                store.delete_entity("inventory_defrost_map", map_key)
+                with self._transaction():
+                    for bid, orig_rack_id in (saved.get("box_rack_map") or {}).items():
+                        if bid in self._boxes and orig_rack_id in self._racks:
+                            self._boxes[bid].rack_id = orig_rack_id
+                            self._boxes[bid].temperature_target = self._units[source_unit_id].unit_type
+                            store.put_entity("inventory_box", bid, self._boxes[bid].to_dict())
+                            moved_count += 1
+                    store.delete_entity("inventory_defrost_map", map_key)
                 self._auto_save()
                 return {"mode": "restore", "source_unit_id": source_unit_id, "restored_boxes": moved_count}
 
             src_rack_ids = {rk.rack_id for rk in self._racks.values() if rk.unit_id == source_unit_id}
-            backup_racks = [rk for rk in self._racks.values() if rk.unit_id == backup_unit_id]
-            if not backup_racks:
-                rk = Rack(rack_id=f"RACK-DEFROST-{uuid.uuid4().hex[:6]}", unit_id=backup_unit_id, name="Defrost Backup Shelf", shelf_level=1)
-                self._racks[rk.rack_id] = rk
-                store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
-                backup_racks = [rk]
-            target_rack = backup_racks[0]
+            with self._transaction():
+                backup_racks = [rk for rk in self._racks.values() if rk.unit_id == backup_unit_id]
+                if not backup_racks:
+                    rk = Rack(rack_id=f"RACK-DEFROST-{uuid.uuid4().hex[:6]}", unit_id=backup_unit_id, name="Defrost Backup Shelf", shelf_level=1)
+                    self._racks[rk.rack_id] = rk
+                    store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
+                    backup_racks = [rk]
+                target_rack = backup_racks[0]
 
-            box_map: Dict[str, str] = {}
-            for box in self._boxes.values():
-                if box.rack_id in src_rack_ids:
-                    box_map[box.box_id] = box.rack_id
-                    box.rack_id = target_rack.rack_id
-                    box.temperature_target = self._units[backup_unit_id].unit_type
-                    store.put_entity("inventory_box", box.box_id, box.to_dict())
+                box_map: Dict[str, str] = {}
+                for box in self._boxes.values():
+                    if box.rack_id in src_rack_ids:
+                        box_map[box.box_id] = box.rack_id
+                        box.rack_id = target_rack.rack_id
+                        box.temperature_target = self._units[backup_unit_id].unit_type
+                        store.put_entity("inventory_box", box.box_id, box.to_dict())
 
-            store.put_entity(
-                "inventory_defrost_map",
-                map_key,
-                {
-                    "source_unit_id": source_unit_id,
-                    "backup_unit_id": backup_unit_id,
-                    "box_rack_map": box_map,
-                    "user_id": user_id,
-                },
-            )
+                store.put_entity(
+                    "inventory_defrost_map",
+                    map_key,
+                    {
+                        "source_unit_id": source_unit_id,
+                        "backup_unit_id": backup_unit_id,
+                        "box_rack_map": box_map,
+                        "user_id": user_id,
+                    },
+                )
             self._auto_save()
             return {
                 "mode": "transfer",
