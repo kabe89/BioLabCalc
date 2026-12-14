@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 README_PATH = REPO_ROOT / "README.md"
 WIKI_DIR = REPO_ROOT / "wiki"
 CLI_PATH = REPO_ROOT / "src" / "biolabcalc" / "cli.py"
+CLI_INV_PATH = REPO_ROOT / "src" / "biolabcalc" / "cli_inventory.py"
 INIT_PATH = REPO_ROOT / "src" / "biolabcalc" / "__init__.py"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 
@@ -45,7 +46,7 @@ def get_version() -> str:
         m = re.search(r'version\s*=\s*["\']([^"\']+)["\']', text)
         if m:
             return m.group(1)
-    return "0.4.0"
+    raise RuntimeError("Could not determine BioLabCalc version from __init__.py or pyproject.toml")
 
 
 def get_wiki_stats() -> Tuple[int, int]:
@@ -67,13 +68,15 @@ def get_wiki_stats() -> Tuple[int, int]:
 
 
 def get_cli_commands() -> List[str]:
-    """Parse registered subparsers from src/biolabcalc/cli.py."""
-    if not CLI_PATH.is_file():
-        return []
-    text = CLI_PATH.read_text(encoding="utf-8")
-    # Match subparsers.add_parser("command_name", ...)
-    commands = re.findall(r'subparsers\.add_parser\(\s*["\']([^"\']+)["\']', text)
-    return sorted(set(commands))
+    """Parse registered top-level subparsers from cli.py and cli_inventory.py."""
+    commands: set[str] = set()
+    for path in (CLI_PATH, CLI_INV_PATH):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            commands.update(re.findall(r'\bsubparsers\.add_parser\(\s*["\']([a-zA-Z0-9_\-]+)["\']', text))
+    if "wizard" in commands:
+        commands.add("interactive")
+    return sorted(commands)
 
 
 def get_test_stats(run_live: bool = False) -> Tuple[int, int, float]:
@@ -96,48 +99,52 @@ def get_test_stats(run_live: bool = False) -> Tuple[int, int, float]:
         duration = round(time.time() - start_time, 2)
         output = res.stderr or res.stdout
 
-        # Parse unittest output: "Ran 543 tests in 3.350s"
+        # Parse unittest output: "Ran <N> tests in <D>s"
         m_ran = re.search(r"Ran (\d+) tests in ([\d\.]+)s", output)
-        total = int(m_ran.group(1)) if m_ran else 543
-        dur = float(m_ran.group(2)) if m_ran else duration
+        if not m_ran:
+            raise RuntimeError(f"Could not parse unittest output:\n{output}")
+        total = int(m_ran.group(1))
+        dur = float(m_ran.group(2))
 
-        # Parse skipped: "OK (skipped=6)"
+        # Parse skipped: "OK (skipped=N)"
         m_skip = re.search(r"skipped=(\d+)", output)
-        skipped = int(m_skip.group(1)) if m_skip else 6
+        skipped = int(m_skip.group(1)) if m_skip else 0
         return (total, skipped, dur)
     else:
         # Fast discovery without full execution
-        try:
-            sys_path_src = str(REPO_ROOT / "src")
-            sys_path_root = str(REPO_ROOT)
-            if sys_path_src not in sys.path:
-                sys.path.insert(0, sys_path_src)
-            if sys_path_root not in sys.path:
-                sys.path.insert(0, sys_path_root)
-            suite = unittest.defaultTestLoader.discover(str(REPO_ROOT / "tests"), top_level_dir=sys_path_root)
+        sys_path_src = str(REPO_ROOT / "src")
+        sys_path_root = str(REPO_ROOT)
+        if sys_path_src not in sys.path:
+            sys.path.insert(0, sys_path_src)
+        if sys_path_root not in sys.path:
+            sys.path.insert(0, sys_path_root)
+        suite = unittest.defaultTestLoader.discover(str(REPO_ROOT / "tests"), top_level_dir=sys_path_root)
 
-            # Check for any module-level import failures during discovery
-            failed_modules = []
-            def _check_failed(item):
-                if isinstance(item, unittest.TestSuite):
-                    for child in item:
-                        _check_failed(child)
-                elif isinstance(item, unittest.TestCase):
-                    if "FailedTest" in item.__class__.__name__:
-                        try:
-                            getattr(item, item._testMethodName)()
-                        except Exception as err:
-                            failed_modules.append(f"{item._testMethodName}: {err}")
-            _check_failed(suite)
-            if failed_modules:
-                print(f"[!] Warning: Test discovery encountered {len(failed_modules)} failed module(s):")
-                for fm in failed_modules:
-                    print(f"    - {fm}")
+        # Check for any module-level import failures during discovery
+        failed_modules = []
+        def _check_failed(item):
+            if isinstance(item, unittest.TestSuite):
+                for child in item:
+                    _check_failed(child)
+            elif isinstance(item, unittest.TestCase):
+                if "FailedTest" in item.__class__.__name__:
+                    try:
+                        getattr(item, item._testMethodName)()
+                    except Exception as err:
+                        failed_modules.append(f"{item._testMethodName}: {err}")
+        _check_failed(suite)
+        if failed_modules:
+            print(f"[!] Warning: Test discovery encountered {len(failed_modules)} failed module(s):")
+            for fm in failed_modules:
+                print(f"    - {fm}")
 
-            count = suite.countTestCases()
-            return (count, 6, 3.35)
-        except Exception:
-            return (543, 6, 3.35)
+        count = suite.countTestCases()
+        prev_dur = 0.0
+        if README_PATH.is_file():
+            m_prev = re.search(r"=+\s*\d+\s*passed,\s*\d+\s*skipped\s*in\s*([\d\.]+)s\s*=+", README_PATH.read_text(encoding="utf-8"))
+            if m_prev:
+                prev_dur = float(m_prev.group(1))
+        return (count, 0, prev_dur)
 
 
 def generate_updated_readme(
@@ -163,15 +170,19 @@ def generate_updated_readme(
     new_wiki_badge = f"[![Wiki: {wiki_guides} Guides](https://img.shields.io/badge/wiki-{wiki_guides}%20guides-blue.svg)](https://github.com/kabe89/BioLabCalc/wiki)"
     text = re.sub(wiki_badge_pattern, new_wiki_badge, text)
 
-    # 3. Update Wiki Section Header if present: ## 📚 Documentation & <N>-Page Wiki Directory
-    wiki_header_pattern = r"## 📚 Documentation & \d+-Page Wiki Directory"
-    new_wiki_header = f"## 📚 Documentation & {wiki_guides}-Page Wiki Directory"
+    # 3. Update Wiki Section Header if present: ## 📚 Documentation & <N>-Guide Wiki Directory
+    wiki_header_pattern = r"## 📚 Documentation & \d+-(?:Page|Guide) Wiki Directory"
+    new_wiki_header = f"## 📚 Documentation & {wiki_guides}-Guide Wiki Directory"
     text = re.sub(wiki_header_pattern, new_wiki_header, text)
 
-    # 4. Update Table of Contents Wiki entry: - [Documentation & <N>-Page Wiki Directory](#...)
-    wiki_toc_pattern = r"- \[Documentation & \d+-Page Wiki Directory\]\(#-documentation--\d+-page-wiki-directory\)"
-    new_wiki_toc = f"- [Documentation & {wiki_guides}-Page Wiki Directory](#-documentation--{wiki_guides}-page-wiki-directory)"
+    # 4. Update Table of Contents Wiki entry: - [Documentation & <N>-Guide Wiki Directory](#...)
+    wiki_toc_pattern = r"- \[Documentation & \d+-(?:Page|Guide) Wiki Directory\]\(#-documentation--\d+-(?:page|guide)-wiki-directory\)"
+    new_wiki_toc = f"- [Documentation & {wiki_guides}-Guide Wiki Directory](#-documentation--{wiki_guides}-guide-wiki-directory)"
     text = re.sub(wiki_toc_pattern, new_wiki_toc, text)
+
+    # 4b. Update CLI subcommand count & summary version if present
+    text = re.sub(r"\b\d+ CLI subcommands\b", f"{len(cli_commands)} CLI subcommands", text)
+    text = re.sub(r"\*\*v[0-9A-Za-z\.\-]+\*\* delivering", f"**v{version}** delivering", text)
 
     # 5. Update Feature Comparison Matrix version: BioLabCalc (v<X.Y.Z>)
     matrix_version_pattern = r"\|\s*(?:\*\*)?Capability / Dimension(?:\*\*)?\s*\|\s*(?:\*\*)?BioLabCalc \(v[0-9A-Za-z\.\-]+\)(?:\*\*)?\s*\|"

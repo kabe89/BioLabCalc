@@ -41,7 +41,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "require_digital_seal": True,
     },
     "security": {
-        "anonymize_logs": True,
+        "anonymize_logs": False,
         "token_secret": None,
         "require_auth": False,
     },

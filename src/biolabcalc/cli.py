@@ -1868,7 +1868,7 @@ def handle_portable(args: argparse.Namespace) -> None:
     print(f"[*] Server Address:      http://{srv_cfg.get('host', '127.0.0.1')}:{srv_cfg.get('port', 8080)}")
     print(f"[*] Lock Timeout:        {db_cfg.get('lock_timeout_seconds', 60)}s")
     print(f"[*] Approval Policy:     {gov_cfg.get('default_approval_policy', 'peer_review')}")
-    print(f"[*] Anonymized Logs:     {sec_cfg.get('anonymize_logs', True)}")
+    print(f"[*] Anonymized Logs:     {sec_cfg.get('anonymize_logs', False)}")
     print("=" * 70)
 
 
@@ -3286,7 +3286,7 @@ _HELP_CATEGORY_GROUPS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ),
     (
         "Freezer & Tube Inventory",
-        ("tube", "registry", "user", "search"),
+        ("tube", "registry", "user", "search", "pi-summary"),
     ),
     (
         "Molecular Biology, Cloning & Gels",

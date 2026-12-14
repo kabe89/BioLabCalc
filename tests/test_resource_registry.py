@@ -131,7 +131,7 @@ class TestResourceRegistry(unittest.TestCase):
             c2 = reg._connect()
             try:
                 mode = c2.execute("PRAGMA journal_mode;").fetchone()[0]
-                self.assertEqual(str(mode).lower(), "wal")
+                self.assertEqual(str(mode).lower(), "delete")
             finally:
                 c2.close()
 

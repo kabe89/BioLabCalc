@@ -89,7 +89,7 @@ def launch_eln_server(
     effective_port = port if port is not None else int(cfg_server.get("port", 8080))
     effective_open_browser = open_browser if open_browser is not None else cfg_server.get("open_browser", True)
     effective_quiet = quiet if quiet is not None else cfg_server.get("quiet", False)
-    effective_anonymize = anonymize if anonymize is not None else cfg_sec.get("anonymize_logs", True)
+    effective_anonymize = anonymize if anonymize is not None else cfg_sec.get("anonymize_logs", False)
 
     env_storage = os.environ.get("BIOLABCALC_STORAGE_DIR") or os.environ.get("BIOLABCALC_HOME")
     storage_dir = env_storage or cfg_db.get("storage_dir") or get_default_storage_dir()

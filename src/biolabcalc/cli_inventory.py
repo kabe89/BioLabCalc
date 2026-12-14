@@ -54,6 +54,7 @@ from .tube_inventory import (
     FreezerBoxSpec,
     TubeInventory,
     TubeRecord,
+    _atomic_write_text,
     enrich_from_registry,
 )
 from .units import UnitParser
@@ -2374,11 +2375,150 @@ def handle_search(args: argparse.Namespace) -> None:
         )
 
 
+def handle_pi_summary(args: argparse.Namespace) -> None:
+    """Generate PI & Lab Director cold-chain capacity, alert, and alumni offboarding governance summary."""
+    inv_path = _resolve_inventory_path(args)
+    inv: TubeInventory = _load_inventory(inv_path) if os.path.isfile(inv_path) else TubeInventory()
+    users = list_users(db_path=getattr(args, "db", None))
+    users_by_id = {u.user_id: u for u in users}
+
+    total_slots = sum(b.rows * b.cols for b in inv.boxes)
+    occupied_slots = sum(1 for t in inv.tubes if t.box_id and t.slot)
+    occupancy_pct = round((occupied_slots / total_slots) * 100.0, 1) if total_slots else 0.0
+
+    freezer_stats: Dict[str, Dict[str, Any]] = {}
+    for b in inv.boxes:
+        loc = b.freezer_name or DEFAULT_FREEZER_NAME
+        fs = freezer_stats.setdefault(
+            loc,
+            {"freezer_name": loc, "box_count": 0, "total_slots": 0, "occupied_slots": 0},
+        )
+        fs["box_count"] += 1
+        fs["total_slots"] += b.rows * b.cols
+    for t in inv.tubes:
+        if t.box_id and t.slot:
+            box = inv.get_box(t.box_id)
+            loc = (box.freezer_name if box else t.freezer_location) or DEFAULT_FREEZER_NAME
+            fs = freezer_stats.setdefault(
+                loc,
+                {"freezer_name": loc, "box_count": 0, "total_slots": 0, "occupied_slots": 0},
+            )
+            fs["occupied_slots"] += 1
+    for fs in freezer_stats.values():
+        ts = fs["total_slots"]
+        fs["occupancy_pct"] = round((fs["occupied_slots"] / ts) * 100.0, 1) if ts else 0.0
+
+    alerts = inv.detect_alerts(
+        low_volume_threshold_ul=float(getattr(args, "low_vol", 15.0) or 15.0),
+        expiring_within_days=int(getattr(args, "days", 30) or 30),
+        user_db_path=getattr(args, "db", None),
+    )
+    alumni_tubes = [
+        t for t in inv.tubes
+        if t.owner_id and t.owner_id in users_by_id and users_by_id[t.owner_id].has_left_lab
+    ]
+    alumni_personal = [t for t in alumni_tubes if not t.is_communal]
+    alumni_pending_owners = sorted({t.owner_id for t in alumni_personal if t.owner_id})
+    active_users = [u for u in users if not u.has_left_lab]
+    alumni_users = [u for u in users if u.has_left_lab]
+
+    recommendations: List[str] = []
+    for uid in alumni_pending_owners:
+        cnt = sum(1 for t in alumni_personal if t.owner_id == uid)
+        recommendations.append(
+            f"Run: biolabcalc user mark-left --user {uid} --yes  ({cnt} personal alumni tube(s) awaiting communal/steward handoff)"
+        )
+    if alerts.get("expired"):
+        recommendations.append(f"Audit {len(alerts['expired'])} expired reagent tube(s) scheduled for disposal.")
+    if alerts.get("low_volume"):
+        recommendations.append(f"Restock or pool {len(alerts['low_volume'])} low-volume tube(s).")
+
+    summary_data: Dict[str, Any] = {
+        "status": "success",
+        "inventory_path": os.path.abspath(inv_path),
+        "capacity": {
+            "total_freezers": len(freezer_stats),
+            "total_boxes": len(inv.boxes),
+            "total_tubes": len(inv.tubes),
+            "total_slots": total_slots,
+            "occupied_slots": occupied_slots,
+            "occupancy_pct": occupancy_pct,
+            "freezers": list(freezer_stats.values()),
+        },
+        "governance": {
+            "active_researchers": len(active_users),
+            "alumni_researchers": len(alumni_users),
+            "communal_tubes": sum(1 for t in inv.tubes if t.is_communal),
+            "personal_tubes": sum(1 for t in inv.tubes if not t.is_communal),
+            "alumni_total_tubes": len(alumni_tubes),
+            "alumni_unreassigned_personal_tubes": len(alumni_personal),
+            "alumni_pending_owners": alumni_pending_owners,
+        },
+        "alerts_summary": {k: len(v) for k, v in alerts.items()},
+        "recommendations": recommendations,
+    }
+
+    fmt = (getattr(args, "format", None) or "text").strip().lower()
+    if getattr(args, "json", False) or fmt == "json":
+        out_text = json.dumps(summary_data, indent=None if args.compact else 2, default=str)
+        if getattr(args, "output", None):
+            _atomic_write_text(args.output, out_text + "\n")
+        print(out_text)
+        return
+
+    lines: List[str] = []
+    if fmt == "markdown":
+        lines.append("# BioLabCalc PI Governance & Capacity Summary")
+        lines.append("")
+        lines.append(f"- **Freezers**: {len(freezer_stats)} | **Boxes**: {len(inv.boxes)} | **Tubes**: {len(inv.tubes)}")
+        lines.append(f"- **Slot Utilization**: {occupied_slots}/{total_slots} ({occupancy_pct}%)")
+        lines.append(
+            f"- **Researchers**: {len(active_users)} Active, {len(alumni_users)} Alumni "
+            f"| **Unreassigned Alumni Tubes**: {len(alumni_personal)}"
+        )
+        lines.append("")
+        lines.append("## Freezer Capacity")
+        lines.append("| Freezer | Boxes | Occupied / Total | Occupancy |")
+        lines.append("| :--- | ---: | ---: | ---: |")
+        for fs in freezer_stats.values():
+            lines.append(f"| {fs['freezer_name']} | {fs['box_count']} | {fs['occupied_slots']} / {fs['total_slots']} | {fs['occupancy_pct']}% |")
+        lines.append("")
+        lines.append("## Health & Offboarding Alerts")
+        for k, cnt in summary_data["alerts_summary"].items():
+            lines.append(f"- `{k}`: {cnt}")
+        if recommendations:
+            lines.append("")
+            lines.append("## Recommended Actions")
+            for rec in recommendations:
+                lines.append(f"- {rec}")
+        rendered = "\n".join(lines) + "\n"
+    else:
+        lines.append("=" * 68)
+        lines.append("  BIOLABCALC PI CAPACITY & ALUMNI GOVERNANCE SUMMARY")
+        lines.append("=" * 68)
+        lines.append(f"Capacity    : {occupied_slots}/{total_slots} slots ({occupancy_pct}%) across {len(inv.boxes)} box(es), {len(inv.tubes)} tube(s)")
+        lines.append(f"Researchers : {len(active_users)} active | {len(alumni_users)} alumni | {len(alumni_personal)} unreassigned alumni tube(s)")
+        for fs in freezer_stats.values():
+            lines.append(f"  - {fs['freezer_name']:24s}: {fs['occupied_slots']}/{fs['total_slots']} ({fs['occupancy_pct']}%)")
+        lines.append("Alerts      : " + ", ".join(f"{k}={cnt}" for k, cnt in summary_data["alerts_summary"].items()))
+        if recommendations:
+            lines.append("Actions:")
+            for rec in recommendations:
+                lines.append(f"  * {rec}")
+        lines.append("=" * 68)
+        rendered = "\n".join(lines)
+
+    if getattr(args, "output", None):
+        _atomic_write_text(args.output, rendered)
+    print(rendered)
+
+
 INVENTORY_COMMAND_DISPATCH: Dict[str, Callable[[argparse.Namespace], None]] = {
     "tube": handle_tube,
     "registry": handle_registry,
     "user": handle_user,
     "search": handle_search,
+    "pi-summary": handle_pi_summary,
 }
 
 
@@ -2843,3 +2983,17 @@ def register_inventory_subparsers(
     p_srch.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
     p_srch.add_argument("--db", default=None, help="Optional SQLite registry path")
     _add_json_flags(p_srch)
+
+    # 5. Top-level `biolabcalc pi-summary ...`
+    p_pi = subparsers.add_parser(
+        "pi-summary",
+        parents=[common],
+        help="PI cold-chain capacity utilization, alert rollup, and alumni offboarding governance summary",
+    )
+    p_pi.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_pi.add_argument("--db", default=None, help="Optional SQLite registry/users DB path")
+    p_pi.add_argument("--low-vol", type=float, default=15.0, help="Low-volume threshold in uL (default: 15.0)")
+    p_pi.add_argument("--days", type=int, default=30, help="Expiration lookahead window in days (default: 30)")
+    p_pi.add_argument("--format", choices=["text", "json", "markdown"], default="text", help="Report output format")
+    p_pi.add_argument("-o", "--output", default=None, help="Optional output file path")
+    _add_json_flags(p_pi)

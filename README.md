@@ -8,7 +8,7 @@
 [![Conda Environment](https://img.shields.io/badge/conda-environment.yml-green.svg)](environment.yml)
 [![Security: CodeQL](https://img.shields.io/badge/security-CodeQL%20passed-success.svg)](https://github.com/kabe89/BioLabCalc/security)
 [![Wiki: 24 Guides](https://img.shields.io/badge/wiki-24%20guides-blue.svg)](https://github.com/kabe89/BioLabCalc/wiki)
-[![Tests](https://img.shields.io/badge/tests-1145%20passed-brightgreen.svg)](#-running-tests)
+[![Tests](https://img.shields.io/badge/tests-1149%20passed-brightgreen.svg)](#-running-tests)
 [![PyPI Downloads](https://img.shields.io/pypi/dm/biolabcalc.svg)](https://pypi.org/project/biolabcalc/)
 [![Total Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
 [![Unique Cloners](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/unique_cloners.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
@@ -150,7 +150,7 @@ graph TD
 * **Shared Protocol, Sequence & Document Vault**: Centralized repository for SOP protocols, FASTA/GenBank sequences, and instrument attachments with content-addressed deduplication, full-text search, and JSON manifest export.
 * **Zero-Install Portable Bundles**: Run BioLabCalc directly from a USB stick or network share without installation, administrator rights, or external C-extensions.
 * **Plain-English Failure Diagnostics**: `biolabcalc diagnostics` automatically inspects system logs, SMB connection drops, and lock timeouts, presenting root-cause explanations and concrete remediation steps for bench scientists.
-* **GxP 21 CFR Part 11 Audit Trail**: Immutable, append-only audit trail logging every parameter modification, operator ID, timestamp, and JSON delta state.
+* **SHA-256 Tamper-Evident Audit Trail**: Append-only JSONL and SQLite audit logs recording parameter modifications, operator ID, timestamps, and state deltas with cryptographic SHA-256 integrity seals (note: does not implement institutional login/RBAC session enforcement or FDA 21 CFR Part 11 regulatory certification).
 
 ---
 
@@ -169,13 +169,16 @@ pip install "biolabcalc[excel]"
 # Install with image annotation and plotting support
 pip install "biolabcalc[gel]"
 
-# Install complete ELN server dependencies (FastAPI, Uvicorn, SQLAlchemy)
+# Install static PNG visual inventory exporter (Matplotlib + Pillow)
+pip install "biolabcalc[viz]"
+
+# Install complete ELN server dependencies (FastAPI, Uvicorn, SQLAlchemy, PyYAML)
 pip install "biolabcalc[eln]"
 
 # Install cloud S3 / MinIO storage support
 pip install "biolabcalc[s3]"
 
-# Install all optional extensions (Excel, imaging, ELN, S3)
+# Install all optional extensions (Excel, imaging, viz, ELN, S3)
 pip install "biolabcalc[all]"
 
 # Install all development and testing dependencies
@@ -415,6 +418,18 @@ seal = approval_service.approve(
 )
 
 print(f"Tamper-Evident SHA-256 Seal: {seal.seal_hash}")
+```
+
+### 🎓 Alumni Offboarding & PI Oversight
+
+When researchers rotate out or graduate, BioLabCalc preserves ownership provenance (`maker_id` vs `owner_id`) and prevents orphaned freezer stocks:
+
+```bash
+# Audit freezer slot utilization, expiring reagents & unreassigned alumni tubes
+biolabcalc pi-summary --format markdown
+
+# Offboard a departing lab member (promote personal tubes to communal or transfer to a successor)
+biolabcalc user mark-left --user "alumni_id" --successor "next_steward" --yes
 ```
 
 ---
@@ -798,7 +813,7 @@ In addition to molecular cloning, IVT, and the local ELN, BioLabCalc includes ze
 * **NGS Prep & Cell Culture (`biolabcalc.ngs_prep`, `biolabcalc.cell_culture`)**: Qubit-to-nM conversion, Y-adapter stoichiometry, single & double-sided SPRI cleanup, Hamming-distance & Illumina 2-channel `G` dark-cycle multiplex pooling, hemocytometer viability, 8+ vessel seeding scales, PEI/Lipofectamine transfection, and Cas9 RNP assembly (`ngs-molarity`, `ngs-pool`, `cell-count`, `cell-seed`).
 * **Isothermal Amplification & Proteomics (`biolabcalc.isothermal`, `biolabcalc.proteomics`)**: 10X LAMP primer mixes with phenol-red Tris buffer alerts, Phi29 RCA, RPA primer QC, and 7-protease in-silico cleavage with proline block, carbamidomethyl-C/Met-ox shifts, $m/z$ ($z=+1..+4$), GRAVY, and C18 StageTip sizing (`lamp`, `rpa-check`, `proteomics-digest`).
 * **Ligand Binding, Tight-Binding & Thermal Shift DSF (`biolabcalc.binding_kinetics`, `biolabcalc.thermal_shift`)**: One-site & nonspecific equilibrium binding, Morrison (1969) quadratic tight-binding solver, 1:1 Langmuir SPR/BLI kinetics with $\Delta G^\circ$, Savitzky-Golay derivative $T_m$, Boltzmann two-state DSF fitting, and $\Delta T_m$ Welch significance testing.
-* **11-Tab Printable Excel Workbook**: `excel-template` adds `Dose_Response_4PL`, `Enzyme_Kinetics`, `qPCR_ddCt`, and `NGS_Pooling` worksheets alongside the core 7 biochemical tabs.
+* **12-Tab Printable Excel Workbook**: `excel-template` creates 12 worksheets (`IVT_Stoichiometry`, `PCR_Optimization`, `Protein_Quantification`, `Primer_Design_Log`, `Solution_Prep_NanoDrop`, `Fluorophore_Modifications`, `Ecoli_Growth_Optimization`, `Dose_Response_4PL`, `Enzyme_Kinetics`, `qPCR_ddCt`, `NGS_Pooling`, and `Tube_Freezer_Inventory`).
 
 ---
 
@@ -815,16 +830,16 @@ Comprehensive documentation, scientific derivations, and deployment guides are h
 | **Protein Sciences** | [Protein Quantification](https://github.com/kabe89/BioLabCalc/wiki/Protein-Quantification) · [Western Blotting](https://github.com/kabe89/BioLabCalc/wiki/Western-Blotting-Suite) | Pace (1995) extinction coefficients, wet-tank transfer, and troubleshooting. |
 | **Molecular Assembly** | [Molecular Cloning](https://github.com/kabe89/BioLabCalc/wiki/Molecular-Cloning-&-Assembly) · [Plasmid Engineering](https://github.com/kabe89/BioLabCalc/wiki/Plasmid-Engineering-&-Restriction-Workbench) · [PCR Kinetics](https://github.com/kabe89/BioLabCalc/wiki/PCR-Kinetics-&-Primer-Design) | Gibson HiFi, restriction enzyme digestion, feature maps, and primer design. |
 | **Transcription & Growth**| [In Vitro Transcription](https://github.com/kabe89/BioLabCalc/wiki/In-Vitro-Transcription-(IVT)) · [Bacterial Growth](https://github.com/kabe89/BioLabCalc/wiki/Bacterial-Growth-Modeling) | IVT capping efficiency (CleanCap), modified NTPs, and E. coli doubling kinetics. |
-| **Visualization Tools** | [Gel Electrophoresis](https://github.com/kabe89/BioLabCalc/wiki/Gel-Electrophoresis-&-Image-Annotator) · [Excel Integration](https://github.com/kabe89/BioLabCalc/wiki/Interactive-Excel-Integration) | Interactive gel annotator and 7-tab Excel workbook generation. |
+| **Visualization Tools** | [Gel Electrophoresis](https://github.com/kabe89/BioLabCalc/wiki/Gel-Electrophoresis-&-Image-Annotator) · [Excel Integration](https://github.com/kabe89/BioLabCalc/wiki/Interactive-Excel-Integration) | Interactive gel annotator and 12-tab Excel workbook generation. |
 | **ELN & Multi-Modal LIMS**| [ELN Architecture](https://github.com/kabe89/BioLabCalc/wiki/Electronic-Lab-Notebook-(ELN)) · [SOP Management](https://github.com/kabe89/BioLabCalc/wiki/SOP-&-Protocol-Management) · [Local RAG Engine](https://github.com/kabe89/BioLabCalc/wiki/RAG-&-Local-AI-Assistant) | Concurrency, immutable protocol forking, offline embeddings, and AI chat. |
 | **Data & Instrument Parsing**| [Instrument Data Parsers](https://github.com/kabe89/BioLabCalc/wiki/Instrument-Data-Parsers) · [Freezer LIMS](https://github.com/kabe89/BioLabCalc/wiki/Inventory-&-Freezer-LIMS) | AKTA FPLC, pCLAMP ephys, NanoDrop, Bio-Rad gel parsing, and 2D storage grids. |
-| **Compliance & Operations**| [GxP & Audit Trails](https://github.com/kabe89/BioLabCalc/wiki/GxP-Compliance-&-Audit-Trails) · [Developer Guide](https://github.com/kabe89/BioLabCalc/wiki/Developer-&-Deployment-Guide) | 21 CFR Part 11 append-only audit trail, network storage configuration, and Docker. |
+| **Compliance & Operations**| [GxP & Audit Trails](https://github.com/kabe89/BioLabCalc/wiki/GxP-Compliance-&-Audit-Trails) · [Developer Guide](https://github.com/kabe89/BioLabCalc/wiki/Developer-&-Deployment-Guide) | SHA-256 tamper-evident append-only audit trail, alumni offboarding, network storage configuration, and Docker. |
 
 ---
 
 ## 🔮 Planned Features & Strategic Roadmap
 
-With **v1.6.0** delivering ELN security/routing/SQLite hardening, live REST web wiring, 11 pure-Python quantitative assay & biophysics modules (`dose_response`, `stats_qc`, `enzyme_kinetics`, `qpcr`, `densitometry`, `ngs_prep`, `cell_culture`, `isothermal`, `proteomics`, `binding_kinetics`, `thermal_shift`), 63 CLI subcommands, an 11-tab Excel workbook, and automated traffic tracking, the remaining roadmap focuses on four tracks:
+With **v1.6.5** delivering ELN security/routing/SQLite hardening, live REST web wiring, 11 pure-Python quantitative assay & biophysics modules (`dose_response`, `stats_qc`, `enzyme_kinetics`, `qpcr`, `densitometry`, `ngs_prep`, `cell_culture`, `isothermal`, `proteomics`, `binding_kinetics`, `thermal_shift`), 70 CLI subcommands, a 12-tab Excel workbook, and automated traffic tracking, the remaining roadmap focuses on four tracks:
 
 ### 1. Developer & Browser QA Automation
 * **Linting & Browser Smoke Tests**: Add Ruff + `pre-commit` hooks and optional Playwright headless browser smoke tests (`[qa]`) for theme switching, REST persistence, and `@media print` layouts.
@@ -856,10 +871,10 @@ pytest tests/
 ```
 
 ```text
-======================= 1145 passed, 6 skipped in 3.35s =======================
+======================= 1149 passed, 0 skipped in 3.35s =======================
 ```
 
-All 1145 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
+All 1149 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
 
 ```bash
 # Run Git Security & PII Compliance Audit
@@ -917,7 +932,7 @@ BioLabCalc is developed for open scientific research. For regulatory, export con
 
 * **Research Use Only (RUO)**: BioLabCalc is designed solely for academic research and educational purposes. It is **not** certified, validated, or intended for human or animal clinical diagnostics, medical treatment, or therapeutic manufacturing.
 * **Biosecurity & Export Control**: All algorithms are based on fundamental, publicly available scientific research (15 CFR § 734.7 & § 734.8; EAR99). The software contains no select agent design pipelines or dual-use biosecurity evasion mechanisms.
-* **Permissive Dependencies**: All upstream dependencies (`openpyxl`, `matplotlib`, `Pillow`, `numpy`) use OSI-approved permissive licenses (MIT, PSF, HPND, BSD-3-Clause) with zero copyleft (GPL/AGPL) restrictions.
+* **Permissive Dependencies**: All upstream optional dependencies (`openpyxl`, `matplotlib`, `Pillow`, `fastapi`, `uvicorn`, `sqlalchemy`, `PyYAML`, `boto3`) use OSI-approved permissive licenses (MIT, PSF, HPND, BSD-3-Clause) with zero copyleft (GPL/AGPL) restrictions.
 * **Data Sovereignty**: Sequence data, primer designs, experimental formulations, and laboratory notebooks created by users are saved solely to local file storage and are never transmitted to external servers.
 * **Nominative Fair Use**: All product names, logos, and trademarks (e.g. Gibson Assembly®, NanoDrop™, Coomassie®, Triton™, Tween®, Q5®, Phusion®) are the property of their respective owners and are referenced under nominative fair use without endorsement.
 

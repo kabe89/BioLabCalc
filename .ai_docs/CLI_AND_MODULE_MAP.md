@@ -1,6 +1,6 @@
 # CLI Subcommands & Core Module Map
 
-BioLabCalc provides 69 CLI subcommands and 63 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
+BioLabCalc provides 70 CLI subcommands and 63 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
 
 ---
 
@@ -9,7 +9,7 @@ BioLabCalc provides 69 CLI subcommands and 63 core computational modules. This d
 | CLI Subcommand | Primary Python Module | Handler in `cli.py` | Key Functions / Python API |
 | :--- | :--- | :--- | :--- |
 | `annotate-gel` | `biolabcalc.gel_annotator` | `handle_annotate_gel` | `GelAnnotator.annotate_gel` |
-| `aptamer` | `biolabcalc.aptamers` | `handle_aptamer` | `design_aptamer, analyze_counter_selex` |
+| `aptamer` | `biolabcalc.aptamers` | `handle_aptamer` | `evaluate_rna_hairpin_thermo, analyze_counter_selex` |
 | `batch-csv` | `biolabcalc.batch_csv` | `handle_batch_csv` | `process_batch_csv` |
 | `batch-excel` | `biolabcalc.excel_extension` | `handle_batch_excel` | `batch_process_excel` |
 | `buffer` | `biolabcalc.buffers` | `handle_buffer` | `calculate_buffer_recipe` |
@@ -18,7 +18,7 @@ BioLabCalc provides 69 CLI subcommands and 63 core computational modules. This d
 | `clone-gene` | `biolabcalc.plasmid_engineering` | `handle_clone_gene` | `engineer_plasmid, evaluate_codon_usage` |
 | `convert` | `biolabcalc.units / easy` | `handle_convert` | `easy_convert` |
 | `densitometry` | `biolabcalc.densitometry` | `handle_densitometry` | `quantify_lane_bands, normalize_western_blot` |
-| `diagnostics` | `biolabcalc.diagnostics` | `handle_diagnostics` | `inspect_diagnostics` |
+| `diagnostics` | `biolabcalc.diagnostics` | `handle_diagnostics` | `get_recent_failures, clear_failures` |
 | `digest` | `biolabcalc.cloning / restriction_engine` | `handle_digest` | `plan_restriction_digest, predict_restriction_digest` |
 | `dilute` | `biolabcalc.easy` | `handle_dilute` | `dilute(c1, c2, v2)` |
 | `dose-response` | `biolabcalc.dose_response` | `handle_dose_response` | `fit_4pl, fit_5pl` |
@@ -49,12 +49,13 @@ BioLabCalc provides 69 CLI subcommands and 63 core computational modules. This d
 | `pcr` | `biolabcalc.pcr` | `handle_pcr` | `calculate_pcr_kinetics` |
 | `pcr-opt` | `biolabcalc.pcr` | `handle_pcr_opt` | `optimize_pcr_protocol` |
 | `pcr-protocol` | `biolabcalc.protocols / pcr` | `handle_pcr_protocol` | `generate_pcr_protocol` |
+| `pi-summary` | `biolabcalc.cli_inventory` | `handle_pi_summary` | `detect_alerts, list_users, freezer capacity & alumni summary` |
 | `plasmid` | `biolabcalc.plasmid` | `handle_plasmid` | `load_plasmid, parse_genbank, export_genbank, auto_annotate_plasmid` |
-| `plate` | `biolabcalc.workflows / automation` | `handle_plate` | `generate_pipetting_map` |
-| `portable` | `biolabcalc.portable` | `handle_portable` | `check_portable_environment` |
+| `plate` | `biolabcalc.automation` | `handle_plate` | `design_serial_dilution_plate, design_pcr_setup_plate` |
+| `portable` | `biolabcalc.eln.config` | `handle_portable` | `load_config` |
 | `precipitate` | `biolabcalc.precipitation` | `handle_precipitate` | `calculate_precipitation` |
 | `primers` | `biolabcalc.primers` | `handle_primers` | `design_primers, analyze_primer` |
-| `print-protocol` | `biolabcalc.printable_protocol / protocols` | `handle_print_protocol` | `format_protocol_markdown, format_protocol_html` |
+| `print-protocol` | `biolabcalc.printable_protocol` | `handle_print_protocol` | `build_bench_master_mix, generate_plate_bench_sheet, render_bench_companion_html` |
 | `protein` | `biolabcalc.protein` | `handle_protein` | `quantify_protein_a280, calculate_extinction_coefficient` |
 | `protein-recommend` | `biolabcalc.protein_recommender` | `handle_protein_recommend` | `recommend_protein_strategy, analyze_protein_profile` |
 | `proteomics-digest` | `biolabcalc.proteomics` | `handle_proteomics_digest` | `digest_protein_sequence` |
@@ -64,7 +65,7 @@ BioLabCalc provides 69 CLI subcommands and 63 core computational modules. This d
 | `registry` | `biolabcalc.resource_registry` | `handle_registry` | `LabResourceRegistry, scale_buffer_recipe, import_from_fasta, import_from_genbank` |
 | `report` | `biolabcalc.lab_report` | `handle_report` | `get_active_report, new_lab_report` |
 | `rpa-check` | `biolabcalc.isothermal` | `handle_rpa_check` | `validate_rpa_primers` |
-| `scn` | `biolabcalc.workflows` | `handle_scn` | `build_scn_cloning_workflow` |
+| `scn` | `biolabcalc.eln.parsers.biorad_parser` | `handle_scn` | `BioRadParser.parse, BioRadParser.extract_lane_profile` |
 | `sds-page` | `biolabcalc.gels` | `handle_sds_page` | `simulate_sds_page` |
 | `search` | `biolabcalc.lab_search` | `handle_search` | `search_lab_inventory` |
 | `seq` | `biolabcalc.sequence_store` | `handle_seq` | `save_sequence, get_sequence, list_sequences, delete_sequence` |
@@ -91,7 +92,7 @@ All 63 core Python modules in `src/biolabcalc/` operate with **zero external dep
 | `biolabcalc.automation` | Hamilton / Tecan automated liquid handler script generation, worklist formulation, and deck geometry |
 | `biolabcalc.batch_csv` | High-throughput CSV batch calculator for dilution, PCR, and oligonucleotide preparation pipelines |
 | `biolabcalc.binding_kinetics` | One-site saturation binding, Scatchard analysis, Morrison (1969) quadratic tight-binding solver, SPR 1:1 Langmuir kinetics, and DeltaG thermodynamics |
-| `biolabcalc.buffer_txt` | Core BioLabCalc buffer_txt computational service |
+| `biolabcalc.buffer_txt` | User-editable buffer_recipes.txt loader and exporter for customizable laboratory buffer formulations |
 | `biolabcalc.buffers` | Physiological buffer formulations (Tris, PBS, HEPES, TAE, TBE), pH titration math, and custom recipe builder |
 | `biolabcalc.cell_culture` | Hemocytometer counting, vessel seeding (96-well to T-175), doubling-time confluency, PEI/Lipofectamine transfection, and CRISPR RNP planning |
 | `biolabcalc.cli` | Command-line interface entry point, argument parsing, interactive wizard, and subcommand dispatch |
@@ -133,7 +134,7 @@ All 63 core Python modules in `src/biolabcalc/` operate with **zero external dep
 | `biolabcalc.proteomics` | 7-protease in-silico cleavage (proline-block, 0-3 missed cleavages, PTM shifts, m/z, GRAVY) and C18 StageTip prep |
 | `biolabcalc.protocols` | Structured laboratory experimental protocol definitions, timer tracking, and HTML print rendering |
 | `biolabcalc.qpcr` | MIQE-compliant qPCR analysis: Livak ddCt, Pfaffl efficiency-corrected ratios, melt-curve Tm/dimer detection, and QC checks |
-| `biolabcalc.resource_registry` | Offline WAL SQLite lab registry with acronyms, scalable buffer recipes, legacy import, and v_catalog_unified / v_users_directory views |
+| `biolabcalc.resource_registry` | Offline SQLite lab registry (network-safe DELETE default, opt-in WAL via BIOLABCALC_SQLITE_WAL=1) with acronyms, scalable buffer recipes, legacy import, and v_catalog_unified / v_users_directory views |
 | `biolabcalc.restriction_engine` | Restriction endonuclease cleavage prediction, isoschizomers, and fragment size determination |
 | `biolabcalc.seq_utils` | Core nucleotide sequence utilities: validation, reverse complement, GC content, and 6-frame translation |
 | `biolabcalc.sequence_store` | Structured sequence catalog, FASTA persistence, metadata indexing, and checksum verification |
