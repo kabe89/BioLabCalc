@@ -82,6 +82,15 @@ export class FreezerGrid {
     this._colorblindSafe = (typeof localStorage !== 'undefined' && localStorage.getItem('biolabcalc_cb_safe') === '1');
     this._focusedCoord = 'A1';
     this._boxCatalog = [];
+    this._syncState = (this.options.apiClient && typeof this.options.apiClient.getSyncState === 'function')
+      ? this.options.apiClient.getSyncState()
+      : { status: 'online', pendingCount: 0, errorCount: 0 };
+    if (this.options.apiClient && typeof this.options.apiClient.subscribeSyncState === 'function') {
+      this._unsubscribeSync = this.options.apiClient.subscribeSyncState((st) => {
+        this._syncState = st;
+        this._updateSyncPillUI();
+      });
+    }
     this._ensureAccessibleStyles();
 
     if (this.options.loadDemo) {
@@ -539,6 +548,44 @@ export class FreezerGrid {
     boxTitle.textContent = `${this.activeBox.boxLabel || this.activeBox.name} (${this.activeBox.id})`;
     leftGroup.appendChild(boxTitle);
 
+    const catalogList = (Array.isArray(this._boxCatalog) && this._boxCatalog.length)
+      ? this._boxCatalog
+      : [{ box_id: this.activeBox.id, box_label: this.activeBox.boxLabel || this.activeBox.name }];
+    const boxSwitcher = document.createElement('select');
+    boxSwitcher.id = 'freezer-box-switcher';
+    boxSwitcher.className = 'input input-sm';
+    boxSwitcher.setAttribute('aria-label', 'Switch active freezer box');
+    boxSwitcher.style.cssText = 'min-height:44px; min-width:160px; padding:6px 10px; font-size:0.85rem;';
+    for (const b of catalogList) {
+      const bid = b.box_id || b.id;
+      if (!bid) continue;
+      const opt = document.createElement('option');
+      opt.value = bid;
+      opt.textContent = `${b.box_label || b.name || bid} (${bid})`;
+      if (bid === this.activeBox.id) opt.selected = true;
+      boxSwitcher.appendChild(opt);
+    }
+    boxSwitcher.addEventListener('change', () => {
+      if (boxSwitcher.value && boxSwitcher.value !== this.activeBox.id) {
+        this.hydrateFromBackend(boxSwitcher.value).catch(() => {});
+      }
+    });
+    leftGroup.appendChild(boxSwitcher);
+
+    const syncPill = document.createElement('button');
+    syncPill.type = 'button';
+    syncPill.id = 'freezer-sync-status-pill';
+    syncPill.className = 'btn btn-outline btn-sm';
+    syncPill.style.cssText = 'min-height:44px; min-width:44px; font-size:0.8rem;';
+    syncPill.addEventListener('click', () => {
+      if (this.options.apiClient && typeof this.options.apiClient.replayOfflineQueue === 'function') {
+        this.options.apiClient.replayOfflineQueue().then(() => this.hydrateFromBackend(this.activeBox.id)).catch(() => {});
+      }
+    });
+    leftGroup.appendChild(syncPill);
+    this._syncPillEl = syncPill;
+    this._updateSyncPillUI();
+
     const searchInput = document.createElement('input');
     searchInput.type = 'search';
     searchInput.className = 'input input-sm';
@@ -546,7 +593,7 @@ export class FreezerGrid {
     searchInput.setAttribute('aria-label', 'Search tubes by name, alias, cycle, sequence, owner, or custom field');
     searchInput.placeholder = 'Search name, alias, cycle, seq, field...';
     searchInput.value = this._searchQuery || '';
-    searchInput.style.cssText = 'min-width:220px; padding:4px 8px; font-size:0.85rem;';
+    searchInput.style.cssText = 'min-width:220px; min-height:44px; padding:6px 10px; font-size:0.85rem;';
     searchInput.addEventListener('input', (ev) => {
       this._searchQuery = ev.target.value || '';
       this._applySearchHighlight();
@@ -612,10 +659,30 @@ export class FreezerGrid {
     });
     rightGroup.appendChild(btnCb);
 
+    const btnUndo = document.createElement('button');
+    btnUndo.type = 'button';
+    btnUndo.id = 'btn-toolbar-undo';
+    btnUndo.className = 'btn btn-outline btn-sm';
+    btnUndo.style.cssText = 'min-height:44px; min-width:44px;';
+    btnUndo.textContent = 'Undo Last';
+    btnUndo.addEventListener('click', async () => {
+      if (client && typeof client.undoLastMutation === 'function') {
+        try {
+          await client.undoLastMutation({});
+          await this.hydrateFromBackend(this.activeBox.id);
+          this._announce('Reverted last inventory mutation.');
+        } catch (err) {
+          this._announce(`Undo unavailable: ${err && err.message ? err.message : 'none'}`);
+        }
+      }
+    });
+    rightGroup.appendChild(btnUndo);
+
     const btnLogTube = document.createElement('button');
     btnLogTube.type = 'button';
     btnLogTube.id = 'btn-open-log-tube-modal';
     btnLogTube.className = 'btn btn-primary btn-sm';
+    btnLogTube.style.cssText = 'min-height:44px; min-width:44px;';
     btnLogTube.textContent = '+ Log Tube / Reagent';
     btnLogTube.addEventListener('click', () => this._openLogTubeModal(btnLogTube));
     rightGroup.appendChild(btnLogTube);
@@ -755,12 +822,16 @@ export class FreezerGrid {
             `;
           } else {
             const dash = `${(fillPct * 0.88).toFixed(1)} 88`;
+            const visibleName = String(tube.sampleName || tube.tubeId || '').slice(0, 14);
+            const syncTag = tube.pendingSync ? '<span class="viz-pending-sync-badge">Pending Sync</span>' : '';
             slotEl.innerHTML = `
               <svg class="viz-cap-ring" viewBox="0 0 36 36" width="22" height="22" aria-hidden="true">
                 <circle cx="18" cy="18" r="14" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="3"/>
                 <circle cx="18" cy="18" r="14" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="3" stroke-dasharray="${dash}" transform="rotate(-90 18 18)"/>
               </svg>
               <span class="viz-cap-text">${this._escapeHtml(badge ? `${coord} ${badge}` : coord)}</span>
+              <span class="viz-cell-name" style="display:block; font-size:0.65rem; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${this._escapeHtml(visibleName)}</span>
+              ${syncTag}
             `;
           }
           const ownLabel = tube.ownerId ? `, Owner ${tube.ownerId}` : '';
@@ -841,7 +912,19 @@ export class FreezerGrid {
     }
   }
 
-  _openLogTubeModal(triggerEl = null) {
+  _updateSyncPillUI() {
+    if (!this._syncPillEl) return;
+    const st = this._syncState || { status: 'online', pendingCount: 0, errorCount: 0 };
+    if (st.status === 'sync_error') {
+      this._syncPillEl.textContent = `Sync Error (${st.errorCount || st.pendingCount})`;
+    } else if (st.status === 'offline_pending') {
+      this._syncPillEl.textContent = `Pending Sync (${st.pendingCount})`;
+    } else {
+      this._syncPillEl.textContent = 'Synced';
+    }
+  }
+
+  _openLogTubeModal(triggerEl = null, prefillSlot = 'A1') {
     const existing = document.getElementById('biolabcalc-log-tube-modal');
     if (existing) existing.remove();
 
@@ -854,40 +937,41 @@ export class FreezerGrid {
 
     const modal = document.createElement('div');
     modal.style.cssText = 'background:var(--bg-surface, #fff); color:var(--text-primary, #111); border-radius:10px; max-width:560px; width:100%; max-height:90vh; overflow-y:auto; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.3); border:1px solid var(--border, #e2e8f0);';
+    const slotDefault = this._escapeHtml((prefillSlot || 'A1').trim().toUpperCase());
     modal.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <h3 style="margin:0; font-size:1.05rem;">Log Tube / Reagent (${this._escapeHtml(this.activeBox.id)})</h3>
-        <button type="button" id="modal-close-tube-log" class="btn btn-outline btn-sm">Close</button>
+        <button type="button" id="modal-close-tube-log" class="btn btn-outline btn-sm" style="min-height:44px; min-width:44px;">Close</button>
       </div>
       <form id="form-log-tube" style="display:grid; gap:10px;">
         <div style="display:grid; grid-template-columns:2fr 1fr; gap:8px;">
           <label style="font-size:0.8rem;">Sample / Reagent Name * (shorthand OK)
-            <input name="sample_name" required placeholder="e.g. 10% APS or 6X DNA Loading Dye" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="sample_name" required placeholder="e.g. 10% APS or 6X DNA Loading Dye" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
           <label style="font-size:0.8rem;">Category / Type
-            <input name="sample_type" value="General" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="sample_type" value="General" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           <label style="font-size:0.8rem;">Alternate Names (comma separated)
-            <input name="alt_names" placeholder="aka, alias..." style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="alt_names" placeholder="aka, alias..." style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
           <label style="font-size:0.8rem;">Cycle / Round #
-            <input name="cycle_number" placeholder="e.g. R5" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="cycle_number" placeholder="e.g. R5" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:8px;">
           <label style="font-size:0.8rem;">Slot (e.g. A1)
-            <input name="slot" value="A1" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="slot" value="${slotDefault}" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
           <label style="font-size:0.8rem;">Aliquots
-            <input name="aliquots" type="number" min="1" max="50" value="1" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="aliquots" type="number" min="1" max="50" value="1" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
           <label style="font-size:0.8rem;">Volume
-            <input name="volume_value" type="number" step="any" min="0" placeholder="100" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="volume_value" type="number" step="any" min="0" placeholder="100" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
           <label style="font-size:0.8rem;">Volume Unit
-            <select name="volume_unit" style="width:100%; padding:6px; margin-top:3px;">
+            <select name="volume_unit" style="width:100%; min-height:44px; padding:8px; margin-top:3px;">
               <option value="uL">µL</option>
               <option value="mL">mL</option>
               <option value="L">L</option>
@@ -897,10 +981,10 @@ export class FreezerGrid {
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
           <label style="font-size:0.8rem;">Concentration (optional)
-            <input name="concentration_value" type="number" step="any" min="0" placeholder="e.g. 2.5" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="concentration_value" type="number" step="any" min="0" placeholder="e.g. 2.5" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
           </label>
           <label style="font-size:0.8rem;">Concentration Unit
-            <select name="concentration_unit" style="width:100%; padding:6px; margin-top:3px;">
+            <select name="concentration_unit" style="width:100%; min-height:44px; padding:8px; margin-top:3px;">
               <option value="mg/mL">mg/mL</option>
               <option value="ng/µL">ng/µL</option>
               <option value="µM">µM</option>
@@ -912,22 +996,22 @@ export class FreezerGrid {
           </label>
         </div>
         <label style="font-size:0.8rem;">Buffer Composition / Notes
-          <input name="composition_summary" placeholder="e.g. 50 mM Tris pH 8.0, 150 mM NaCl" style="width:100%; padding:6px; margin-top:3px;" />
+          <input name="composition_summary" placeholder="e.g. 50 mM Tris pH 8.0, 150 mM NaCl" style="width:100%; min-height:44px; padding:8px; margin-top:3px;" />
         </label>
         <label style="font-size:0.8rem;">Sequence (optional DNA/RNA/protein)
-          <textarea name="sequence" rows="2" placeholder="ACGT..." style="width:100%; padding:6px; margin-top:3px; font-family:var(--font-mono);"></textarea>
+          <textarea name="sequence" rows="2" placeholder="ACGT..." style="width:100%; min-height:44px; padding:8px; margin-top:3px; font-family:var(--font-mono);"></textarea>
         </label>
         <div>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
             <span style="font-size:0.8rem; font-weight:600;">Custom Metadata Fields</span>
-            <button type="button" id="btn-add-custom-field-row" class="btn btn-outline btn-sm">+ Add Custom Field</button>
+            <button type="button" id="btn-add-custom-field-row" class="btn btn-outline btn-sm" style="min-height:44px; min-width:44px;">+ Add Custom Field</button>
           </div>
           <div id="custom-fields-rows" style="display:grid; gap:6px;"></div>
         </div>
         <div id="log-tube-modal-error" style="color:var(--fail, #dc2626); font-size:0.8rem;"></div>
         <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
-          <button type="button" id="modal-cancel-tube-log" class="btn btn-outline btn-sm">Cancel</button>
-          <button type="submit" class="btn btn-primary btn-sm">Save to Freezer Box</button>
+          <button type="button" id="modal-cancel-tube-log" class="btn btn-outline btn-sm" style="min-height:44px; min-width:44px;">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" style="min-height:44px; min-width:44px;">Save to Freezer Box</button>
         </div>
       </form>
     `;
@@ -1023,14 +1107,19 @@ export class FreezerGrid {
             const maxCols = gridDims.cols;
             const maxSlots = gridDims.rows * maxCols;
             const startIdx = (rowCode - 65) * maxCols + (colStart - 1);
-            if (startIdx < 0 || startIdx >= maxSlots || startIdx + aliquots > maxSlots) {
-              throw new Error(`Requested ${aliquots} aliquot slots starting at ${startSlot} exceed ${gridDims.key} capacity (${maxSlots} slots).`);
+            if (startIdx < 0 || startIdx >= maxSlots) {
+              throw new Error(`Starting coordinate ${startSlot} is outside ${gridDims.key} capacity (${maxSlots} slots).`);
             }
-            for (let i = 0; i < aliquots; i++) {
-              const pos = startIdx + i;
+            for (let pos = startIdx; pos < maxSlots && slots.length < aliquots; pos++) {
               const r = String.fromCharCode(65 + Math.floor(pos / maxCols));
               const c = (pos % maxCols) + 1;
-              slots.push(`${r}${c}`);
+              const cand = `${r}${c}`;
+              if (!this.activeBox.tubes.has(cand)) {
+                slots.push(cand);
+              }
+            }
+            if (slots.length < aliquots) {
+              throw new Error(`Insufficient empty wells: requested ${aliquots} aliquots from ${startSlot}, only ${slots.length} empty well(s) remain.`);
             }
             await this.options.apiClient.placeAliquots(Object.assign({ slots }, basePayload));
           } else {
@@ -1069,10 +1158,11 @@ export class FreezerGrid {
   _handleSlotClick(coord) {
     const tube = this.activeBox.tubes.get(coord);
     if (!tube) {
-      // Empty slot clicked
       if (this.drawer) {
         this.drawer.classList.remove('open');
       }
+      const cellEl = this.container ? this.container.querySelector(`.grid-cell-slot[data-coord="${coord}"]`) : null;
+      this._openLogTubeModal(cellEl, coord);
       return;
     }
 
@@ -1249,12 +1339,21 @@ export class FreezerGrid {
           <div id="qp-undo-slot" style="margin-top:8px;"></div>
         </div>
 
-        <div style="display:flex; gap:10px; margin-top:14px;">
-          <button id="btn-decrement-volume" class="btn btn-outline btn-sm" style="flex:1; min-height:44px;">
-            - 10 µL Aliquot Use
+        <div style="display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap;">
+          <input type="number" id="drawer-withdraw-vol" min="0.1" step="any" value="10" class="input input-sm" style="width:92px; min-height:44px;" aria-label="Withdraw volume in uL" />
+          <button id="btn-decrement-volume" class="btn btn-outline btn-sm" style="flex:1; min-height:44px; min-width:44px;">
+            Withdraw µL
           </button>
-          <button id="btn-increment-ft" class="btn btn-outline btn-sm" style="flex:1; min-height:44px;">
+          <button id="btn-deplete-remaining" class="btn btn-outline btn-sm" style="min-height:44px; min-width:44px;">
+            Deplete Remaining
+          </button>
+        </div>
+        <div style="display:flex; gap:10px; margin-top:10px;">
+          <button id="btn-increment-ft" class="btn btn-outline btn-sm" style="flex:1; min-height:44px; min-width:44px;">
             Log Freeze-Thaw
+          </button>
+          <button id="btn-drawer-undo" class="btn btn-outline btn-sm" style="flex:1; min-height:44px; min-width:44px;">
+            Undo Last Action
           </button>
         </div>
       `;
@@ -1264,21 +1363,21 @@ export class FreezerGrid {
         const incFtEl = drawerBody.querySelector('#qp-inc-ft');
         const incFt = incFtEl ? Boolean(incFtEl.checked) : true;
         let undoToken = null;
+        let queuedOffline = false;
         if (this.options.apiClient && typeof this.options.apiClient.quickPipette === 'function' && tube.tubeId) {
-          try {
-            const res = await this.options.apiClient.quickPipette(tube.tubeId, {
-              volume_ul: vol,
-              increment_freeze_thaw: incFt
-            });
-            if (res && res.tube) {
-              tube.volumeUl = res.tube.volume_ul ?? Math.max(0, (tube.volumeUl || 0) - vol);
-              tube.freezeThawCycles = res.tube.freeze_thaw_cycles ?? (incFt ? tube.freezeThawCycles + 1 : tube.freezeThawCycles);
-              undoToken = res.undo_token || null;
-              this._lastUndoToken = undoToken;
-            }
-          } catch (_err) {
-            tube.volumeUl = Math.max(0, (tube.volumeUl || 0) - vol);
-            if (incFt) tube.freezeThawCycles += 1;
+          const res = await this.options.apiClient.quickPipette(tube.tubeId, {
+            volume_ul: vol,
+            increment_freeze_thaw: incFt
+          });
+          if (res && res.queued_offline) {
+            queuedOffline = true;
+            tube.pendingSync = true;
+          } else if (res && res.tube) {
+            tube.pendingSync = false;
+            tube.volumeUl = res.tube.volume_ul ?? Math.max(0, (tube.volumeUl || 0) - vol);
+            tube.freezeThawCycles = res.tube.freeze_thaw_cycles ?? (incFt ? tube.freezeThawCycles + 1 : tube.freezeThawCycles);
+            undoToken = res.undo_token || null;
+            this._lastUndoToken = undoToken;
           }
         } else {
           tube.volumeUl = Math.max(0, (tube.volumeUl || 0) - vol);
@@ -1286,10 +1385,15 @@ export class FreezerGrid {
         }
         this.render();
         this.displayTubeLineage(tube);
+        if (queuedOffline && this.drawer) {
+          const slot = this.drawer.querySelector('#qp-undo-slot');
+          if (slot) slot.innerHTML = `<div class="viz-undo-toast">Offline: Pending Sync (-${vol} µL)</div>`;
+          return;
+        }
         if (undoToken && this.drawer) {
           const slot = this.drawer.querySelector('#qp-undo-slot');
           if (slot) {
-            slot.innerHTML = `<div class="viz-undo-toast">Deducted ${vol} µL · <button type="button" id="btn-qp-undo" class="btn btn-outline btn-sm">Undo</button></div>`;
+            slot.innerHTML = `<div class="viz-undo-toast">Deducted ${vol} µL · <button type="button" id="btn-qp-undo" class="btn btn-outline btn-sm" style="min-height:44px; min-width:44px;">Undo</button></div>`;
             const undoBtn = slot.querySelector('#btn-qp-undo');
             if (undoBtn) {
               undoBtn.addEventListener('click', async () => {
@@ -1320,30 +1424,71 @@ export class FreezerGrid {
         customBtn.addEventListener('click', () => runQuickPipette(parseFloat(customInput.value)));
       }
 
-      // Bind button events inside drawer
-      const btnDecVol = drawerBody.querySelector('#btn-decrement-volume');
-      if (btnDecVol) {
-        btnDecVol.addEventListener('click', async () => {
-          if (this.options.apiClient && typeof this.options.apiClient.consumeTube === 'function' && tube.tubeId) {
-            try {
-              const res = await this.options.apiClient.consumeTube(tube.tubeId, {
-                volume_ul: 10,
-                increment_freeze_thaw: true
-              });
-              if (res && res.tube) {
-                tube.volumeUl = res.tube.volume_ul ?? Math.max(0, (tube.volumeUl || 0) - 10);
-                tube.freezeThawCycles = res.tube.freeze_thaw_cycles ?? (tube.freezeThawCycles + 1);
-              }
-            } catch (_err) {
-              // Fallback to local update if offline
-              if (tube.volumeUl >= 10) tube.volumeUl -= 10;
+      const consumeExactVolume = async (reqVol) => {
+        if (!Number.isFinite(reqVol) || reqVol <= 0) return;
+        const incFtEl = drawerBody.querySelector('#qp-inc-ft');
+        const incFt = incFtEl ? Boolean(incFtEl.checked) : true;
+        if (this.options.apiClient && typeof this.options.apiClient.consumeTube === 'function' && tube.tubeId) {
+          try {
+            const res = await this.options.apiClient.consumeTube(tube.tubeId, {
+              volume_ul: reqVol,
+              increment_freeze_thaw: incFt
+            });
+            if (res && res.queued_offline) {
+              tube.pendingSync = true;
+              this.render();
+              this.displayTubeLineage(tube);
+              const slot = drawerBody.querySelector('#qp-undo-slot');
+              if (slot) slot.innerHTML = `<div class="viz-undo-toast">Pending Sync (-${reqVol} µL queued)</div>`;
+              return;
             }
+            if (res && res.tube) {
+              tube.pendingSync = false;
+              tube.volumeUl = res.tube.volume_ul ?? Math.max(0, (tube.volumeUl || 0) - reqVol);
+              tube.freezeThawCycles = res.tube.freeze_thaw_cycles ?? (incFt ? tube.freezeThawCycles + 1 : tube.freezeThawCycles);
+            }
+            this.render();
             this.displayTubeLineage(tube);
-            return;
+          } catch (err) {
+            const slot = drawerBody.querySelector('#qp-undo-slot');
+            if (slot) slot.innerHTML = `<div class="viz-undo-toast" style="color:var(--fail,#dc2626);">${this._escapeHtml((err && err.message) || 'Withdraw failed')}</div>`;
           }
-          if (tube.volumeUl >= 10) {
-            tube.volumeUl -= 10;
-            this.displayTubeLineage(tube);
+          return;
+        }
+        tube.volumeUl = Math.max(0, (tube.volumeUl || 0) - reqVol);
+        if (incFt) tube.freezeThawCycles += 1;
+        this.render();
+        this.displayTubeLineage(tube);
+      };
+
+      // Bind configurable withdrawal + deplete remaining + undo inside drawer
+      const btnDecVol = drawerBody.querySelector('#btn-decrement-volume');
+      const withdrawInput = drawerBody.querySelector('#drawer-withdraw-vol');
+      if (btnDecVol) {
+        btnDecVol.addEventListener('click', () => {
+          const val = withdrawInput ? parseFloat(withdrawInput.value) : 10;
+          consumeExactVolume(val);
+        });
+      }
+      const btnDeplete = drawerBody.querySelector('#btn-deplete-remaining');
+      if (btnDeplete) {
+        btnDeplete.addEventListener('click', () => {
+          const rem = Number(tube.volumeUl || 0);
+          if (rem > 0) consumeExactVolume(rem);
+        });
+      }
+      const btnDrawerUndo = drawerBody.querySelector('#btn-drawer-undo');
+      if (btnDrawerUndo) {
+        btnDrawerUndo.addEventListener('click', async () => {
+          if (this.options.apiClient && typeof this.options.apiClient.undoLastMutation === 'function' && tube.tubeId) {
+            try {
+              const uRes = await this.options.apiClient.undoLastMutation({ tube_id: tube.tubeId });
+              await this.hydrateFromBackend(this.activeBox.id);
+              const refreshed = (uRes && uRes.tube && uRes.tube.slot)
+                ? this.activeBox.tubes.get(uRes.tube.slot)
+                : this.activeBox.tubes.get(tube.boxPosition);
+              if (refreshed) this.displayTubeLineage(refreshed);
+            } catch (_e) {}
           }
         });
       }

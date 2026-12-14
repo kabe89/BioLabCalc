@@ -8,6 +8,7 @@ using standard library sqlite3 without external ORM dependencies.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Union
 
 from ...profile import get_profile_dir
 
@@ -54,30 +55,55 @@ class SQLiteStore:
             os.makedirs(os.path.dirname(os.path.abspath(self._db_path)), exist_ok=True)
 
         self._conn: Optional[sqlite3.Connection] = None
+        self._tx_depth: int = 0
         self._init_db()
 
+    def _desired_journal_mode(self) -> str:
+        wal_flag = os.environ.get("BIOLABCALC_SQLITE_WAL", "").strip().lower()
+        return "WAL" if wal_flag in ("1", "true", "yes") else "DELETE"
+
     def _get_connection(self) -> sqlite3.Connection:
-        """Return an active connection configured with WAL and busy timeout."""
+        """Return an active connection configured with SMB-safe DELETE (or WAL opt-in), busy timeout, and FK checks."""
         if self._is_memory:
             if self._conn is None:
                 self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+                self._conn.execute("PRAGMA busy_timeout = 5000;")
                 self._conn.execute("PRAGMA foreign_keys = ON;")
             return self._conn
 
         if self._conn is None:
             try:
                 conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=10.0)
+                jmode = self._desired_journal_mode()
                 try:
-                    conn.execute("PRAGMA journal_mode = WAL;")
                     conn.execute("PRAGMA busy_timeout = 5000;")
                     conn.execute("PRAGMA foreign_keys = ON;")
-                except Exception:
-                    pass
+                    cur_mode = conn.execute("PRAGMA journal_mode;").fetchone()
+                    if not cur_mode or str(cur_mode[0]).lower() != jmode.lower():
+                        conn.execute(f"PRAGMA journal_mode = {jmode};")
+                except sqlite3.Error as pragma_exc:
+                    logger.warning("SQLite PRAGMA setup warning for '%s': %s", self._db_path, pragma_exc)
                 self._conn = conn
             except (sqlite3.OperationalError, OSError) as e:
                 logger.error(f"Unable to open SQLite database at '{self._db_path}': {e}")
                 raise
         return self._conn
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Execute multiple store writes atomically inside a single SQLite transaction."""
+        with self._lock:
+            conn = self._get_connection()
+            outermost = self._tx_depth == 0
+            self._tx_depth += 1
+            try:
+                if outermost:
+                    with conn:
+                        yield conn
+                else:
+                    yield conn
+            finally:
+                self._tx_depth -= 1
 
     def _init_db(self) -> None:
         """Initialize core persistence tables if they do not exist."""
@@ -119,14 +145,19 @@ class SQLiteStore:
         payload = json.dumps(data, ensure_ascii=False)
         with self._lock:
             conn = self._get_connection()
-            with conn:
-                conn.execute("""
-                    INSERT INTO entity_store (entity_type, entity_id, data_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(entity_type, entity_id) DO UPDATE SET
-                        data_json = excluded.data_json,
-                        updated_at = excluded.updated_at;
-                """, (entity_type, entity_id, payload, now_iso, now_iso))
+            sql = """
+                INSERT INTO entity_store (entity_type, entity_id, data_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                    data_json = excluded.data_json,
+                    updated_at = excluded.updated_at;
+            """
+            params = (entity_type, entity_id, payload, now_iso, now_iso)
+            if self._tx_depth > 0:
+                conn.execute(sql, params)
+            else:
+                with conn:
+                    conn.execute(sql, params)
 
     def get_entity(self, entity_type: str, entity_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve a single entity by type and ID."""
@@ -165,11 +196,12 @@ class SQLiteStore:
         """Delete an entity by type and ID. Returns True if a record was removed."""
         with self._lock:
             conn = self._get_connection()
+            sql = "DELETE FROM entity_store WHERE entity_type = ? AND entity_id = ?;"
+            if self._tx_depth > 0:
+                cur = conn.execute(sql, (entity_type, entity_id))
+                return cur.rowcount > 0
             with conn:
-                cur = conn.execute("""
-                    DELETE FROM entity_store 
-                    WHERE entity_type = ? AND entity_id = ?;
-                """, (entity_type, entity_id))
+                cur = conn.execute(sql, (entity_type, entity_id))
                 return cur.rowcount > 0
 
     def set_kv(self, key: str, value: Any) -> None:

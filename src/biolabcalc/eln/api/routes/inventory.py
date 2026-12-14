@@ -554,6 +554,25 @@ def undo_pipette_tube(
     return out
 
 
+@router.post("/undo")
+@auth_service.require_permission(PERM_INVENTORY_MOVE)
+def undo_last_inventory_mutation(
+    payload: Optional[Dict[str, Any]] = None,
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Undo the last reversible inventory mutation using AuditService previous_state."""
+    user_id = current_user.username if current_user else "active_researcher"
+    body = payload or {}
+    res = inventory_service.undo_last_mutation(
+        tube_id=body.get("tube_id"),
+        event_id=body.get("event_id"),
+        user_id=user_id,
+    )
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
 @router.get("/standalone-html")
 def export_standalone_visual_html_route(
     theme: str = "minimal-light",

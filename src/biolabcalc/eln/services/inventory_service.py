@@ -8,9 +8,11 @@ tube relocation with immutable audit logging, and graph-based upstream sample li
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -18,7 +20,7 @@ import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .audit_service import get_audit_service
 from .campaign_service import get_campaign_service
@@ -423,8 +425,38 @@ class InventoryService:
 
         if self._storage_path and os.path.exists(self._storage_path):
             self.load_state(self._storage_path)
-        elif not self._rooms and not self._boxes and not self._tubes:
+        elif self._is_brand_new_empty_db(self._store):
             self._seed_standard_freezer_infrastructure()
+
+    @contextlib.contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """Run multi-step inventory writes inside a single atomic SQLite transaction."""
+        store = self._sync_store()
+        with store.transaction():
+            yield
+
+    @staticmethod
+    def _is_non_grid_box(box: Box) -> bool:
+        btype = (box.box_type or "").strip().lower()
+        return btype in (
+            "general_reagents",
+            "shelf",
+            "fridge",
+            "cabinet",
+            "ln2_cane",
+            "freeform_shelf",
+            "desiccator",
+            "bulk_rack",
+        )
+
+    def _is_brand_new_empty_db(self, store: SQLiteStore) -> bool:
+        """Return True only when both RAM caches and persisted SQLite inventory tables are empty."""
+        if self._rooms or self._units or self._racks or self._boxes or self._tubes:
+            return False
+        for etype in ("inventory_room", "inventory_unit", "inventory_rack", "inventory_box", "inventory_tube"):
+            if store.list_entities(etype):
+                return False
+        return True
 
     def _sync_store(self) -> SQLiteStore:
         if self._explicit_store:
@@ -439,34 +471,41 @@ class InventoryService:
             self._store = current
             self._last_data_version = cur_dv
             self._reload_from_store()
-            if not self._rooms and not self._boxes and not self._tubes:
+            if self._is_brand_new_empty_db(self._store):
                 self._seed_standard_freezer_infrastructure()
         return self._store
 
     def _reload_from_store(self) -> None:
-        self._rooms.clear()
-        self._units.clear()
-        self._racks.clear()
-        self._boxes.clear()
-        self._tubes.clear()
+        logger = logging.getLogger(__name__)
+        new_rooms: Dict[str, Room] = {}
+        new_units: Dict[str, StorageUnit] = {}
+        new_racks: Dict[str, Rack] = {}
+        new_boxes: Dict[str, Box] = {}
+        new_tubes: Dict[str, Tube] = {}
         try:
             for r_data in self._store.list_entities("inventory_room"):
                 r = Room(**r_data)
-                self._rooms[r.room_id] = r
+                new_rooms[r.room_id] = r
             for u_data in self._store.list_entities("inventory_unit"):
                 u = StorageUnit(**u_data)
-                self._units[u.unit_id] = u
+                new_units[u.unit_id] = u
             for rk_data in self._store.list_entities("inventory_rack"):
                 rk = Rack(**rk_data)
-                self._racks[rk.rack_id] = rk
+                new_racks[rk.rack_id] = rk
             for b_data in self._store.list_entities("inventory_box"):
                 b = Box.from_dict(b_data)
-                self._boxes[b.box_id] = b
+                new_boxes[b.box_id] = b
             for t_data in self._store.list_entities("inventory_tube"):
                 t = Tube.from_dict(t_data)
-                self._tubes[t.tube_id] = t
-        except Exception:
-            pass
+                new_tubes[t.tube_id] = t
+        except Exception as exc:
+            logger.exception("Failed to reload inventory state from SQLiteStore: %s", exc)
+            raise
+        self._rooms = new_rooms
+        self._units = new_units
+        self._racks = new_racks
+        self._boxes = new_boxes
+        self._tubes = new_tubes
 
     def _persist_all_to_store(self) -> None:
         for r in self._rooms.values():
@@ -862,7 +901,7 @@ class InventoryService:
             if not box:
                 raise KeyError(f"Box '{box_id}' not found.")
 
-            if box.box_type in ("general_reagents", "shelf", "fridge", "cabinet"):
+            if self._is_non_grid_box(box):
                 norm_slot = slot.strip() or f"B-{len(self._tubes) + 1}"
             else:
                 norm_slot = self._validate_slot(slot, box.row_count, box.col_count)
@@ -975,23 +1014,54 @@ class InventoryService:
         user_id: str = "active_researcher",
         **kwargs: Any,
     ) -> List[Tube]:
-        """Place identical aliquots across multiple slots in a single atomic batch."""
+        """Place identical aliquots across multiple slots in a single atomic SQLite transaction."""
         if not slots:
             raise ValueError("slots must be non-empty")
-        created: List[Tube] = []
         with self._lock:
+            self._sync_store()
+            box = self._boxes.get(box_id)
+            if not box:
+                raise KeyError(f"Box '{box_id}' not found.")
+
+            norm_slots: List[str] = []
+            seen_slots = set()
+            is_non_grid = self._is_non_grid_box(box)
+            for idx, raw_slot in enumerate(slots):
+                if is_non_grid:
+                    clean_s = str(raw_slot or "").strip()
+                    if not clean_s:
+                        raise ValueError("Target slot cannot be empty.")
+                    ns = clean_s
+                else:
+                    ns = self._validate_slot(str(raw_slot), box.row_count, box.col_count)
+                if ns in seen_slots:
+                    raise ValueError(f"Duplicate target slot '{ns}' in aliquot batch.")
+                seen_slots.add(ns)
+                existing = next((t for t in self._tubes.values() if t.box_id == box_id and t.slot == ns), None)
+                if existing:
+                    raise ValueError(
+                        f"Slot '{ns}' in Box '{box_id}' is already occupied by Tube '{existing.tube_id}' ({existing.sample_name})."
+                    )
+                norm_slots.append(ns)
+
+            prev_tubes = dict(self._tubes)
+            created: List[Tube] = []
             self._batch_autosave_depth += 1
             try:
-                for slot in slots:
-                    t = self.place_tube(
-                        box_id=box_id,
-                        slot=slot,
-                        sample_name=sample_name,
-                        volume_ul=volume_each_ul,
-                        user_id=user_id,
-                        **kwargs,
-                    )
-                    created.append(t)
+                with self._transaction():
+                    for ns in norm_slots:
+                        t = self.place_tube(
+                            box_id=box_id,
+                            slot=ns,
+                            sample_name=sample_name,
+                            volume_ul=volume_each_ul,
+                            user_id=user_id,
+                            **kwargs,
+                        )
+                        created.append(t)
+            except Exception:
+                self._tubes = prev_tubes
+                raise
             finally:
                 self._batch_autosave_depth -= 1
             self._auto_save()
@@ -1003,7 +1073,7 @@ class InventoryService:
         updates: Dict[str, Any],
         user_id: str = "active_researcher",
     ) -> Tube:
-        """Update mutable metadata, custom_fields, or concentrations on an existing tube."""
+        """Update mutable metadata, custom_fields, coordinates, or concentrations on an existing tube."""
         with self._lock:
             store = self._sync_store()
             tube = self._tubes.get(tube_id)
@@ -1034,6 +1104,34 @@ class InventoryService:
                     merged["alt_names"] = list(parse_aliases(v))
                 else:
                     merged[k] = v
+
+            new_box_id = str(merged.get("box_id") or tube.box_id)
+            new_slot_raw = str(merged.get("slot") or tube.slot)
+            if new_box_id != tube.box_id or new_slot_raw != tube.slot:
+                target_box = self._boxes.get(new_box_id)
+                if not target_box:
+                    raise KeyError(f"Box '{new_box_id}' not found.")
+                if self._is_non_grid_box(target_box):
+                    norm_slot = new_slot_raw.strip()
+                    if not norm_slot:
+                        raise ValueError("Target slot cannot be empty for non-grid container.")
+                else:
+                    norm_slot = self._validate_slot(new_slot_raw, target_box.row_count, target_box.col_count)
+                occupied_by = next(
+                    (
+                        t
+                        for t in self._tubes.values()
+                        if t.box_id == new_box_id and t.slot == norm_slot and t.tube_id != tube_id
+                    ),
+                    None,
+                )
+                if occupied_by:
+                    raise ValueError(
+                        f"Slot '{norm_slot}' in Box '{new_box_id}' is already occupied by Tube '{occupied_by.tube_id}'."
+                    )
+                merged["box_id"] = new_box_id
+                merged["slot"] = norm_slot
+
             merged["version"] = int(tube.version) + 1
             merged["updated_at"] = datetime.now(timezone.utc).isoformat()
             updated = Tube.from_dict(merged)
@@ -2249,7 +2347,10 @@ class InventoryService:
             if not target_box:
                 raise KeyError(f"Destination Box '{target_box_id}' not found.")
 
-            norm_slot = self._validate_slot(target_slot, target_box.row_count, target_box.col_count)
+            if self._is_non_grid_box(target_box):
+                norm_slot = (target_slot or "").strip() or f"B-{len(self._tubes) + 1}"
+            else:
+                norm_slot = self._validate_slot(target_slot, target_box.row_count, target_box.col_count)
 
             # Check if target slot occupied
             occupied_by = next(
@@ -2900,6 +3001,94 @@ class InventoryService:
                 "gauge": gauge,
                 "restored": True,
                 "undo_token": tok,
+            }
+
+    def undo_last_mutation(
+        self,
+        tube_id: Optional[str] = None,
+        event_id: Optional[str] = None,
+        user_id: str = "active_researcher",
+    ) -> Dict[str, Any]:
+        """Restore previous_state from the AuditService ledger for the last reversible tube mutation."""
+        reversible_actions = (
+            "CONSUME_TUBE",
+            "CONSUME_VOLUME",
+            "QUICK_PIPETTE",
+            "TUBE_MOVE",
+            "UPDATE_TUBE",
+            "PLACE_TUBE",
+            "DELETE_TUBE",
+        )
+        with self._lock:
+            store = self._sync_store()
+            undone_ids = {
+                str(row.get("event_id"))
+                for row in store.list_entities("inventory_undone_event")
+                if row.get("event_id")
+            }
+            events = self._audit_service.get_trail(entity_type="tube", entity_id=tube_id, limit=200)
+            target_evt = None
+            for evt in events:
+                if evt.event_id in undone_ids:
+                    continue
+                if event_id is not None and evt.event_id != event_id:
+                    continue
+                if evt.action in reversible_actions:
+                    target_evt = evt
+                    break
+            if target_evt is None:
+                raise KeyError("No reversible tube mutation found to undo.")
+
+            target_tid = target_evt.entity_id
+            prev_state = target_evt.previous_state
+            current_tube = self._tubes.get(target_tid)
+            current_snapshot = current_tube.to_dict() if current_tube else None
+
+            restored_dict: Optional[Dict[str, Any]] = None
+            with self._transaction():
+                if target_evt.action == "PLACE_TUBE" and prev_state is None:
+                    self._tubes.pop(target_tid, None)
+                    store.delete_entity("inventory_tube", target_tid)
+                elif prev_state is not None:
+                    restored_payload = dict(prev_state)
+                    restored_payload["version"] = int((current_snapshot or {}).get("version") or restored_payload.get("version") or 1) + 1
+                    restored_payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+                    restored_obj = Tube.from_dict(restored_payload)
+                    self._tubes[target_tid] = restored_obj
+                    store.put_entity("inventory_tube", target_tid, restored_obj.to_dict())
+                    if target_evt.action == "DELETE_TUBE":
+                        store.delete_entity("inventory_tube_trash", target_tid)
+                    restored_dict = restored_obj.to_dict()
+                else:
+                    raise ValueError(f"Audit event '{target_evt.event_id}' lacks a restorable previous_state.")
+
+                store.put_entity(
+                    "inventory_undone_event",
+                    target_evt.event_id,
+                    {
+                        "event_id": target_evt.event_id,
+                        "action": target_evt.action,
+                        "tube_id": target_tid,
+                        "undone_by": user_id,
+                        "undone_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+                self._audit_service.record_event(
+                    entity_type="tube",
+                    entity_id=target_tid,
+                    action="UNDO_TUBE_MUTATION",
+                    performed_by=user_id,
+                    previous_state=current_snapshot,
+                    new_state=restored_dict,
+                    metadata={"reverted_event_id": target_evt.event_id, "reverted_action": target_evt.action},
+                )
+            self._auto_save()
+            return {
+                "restored": True,
+                "undone_event_id": target_evt.event_id,
+                "undone_action": target_evt.action,
+                "tube_id": target_tid,
+                "tube": restored_dict,
             }
 
     def export_standalone_visual_html(self, theme: str = "minimal-light") -> bytes:

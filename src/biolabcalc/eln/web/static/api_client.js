@@ -24,7 +24,157 @@ export class ELNApiClient {
     this.baseUrl = (options.baseUrl || '').replace(/\/+$/, '');
     this.apiPrefix = (options.apiPrefix || '/api/v1').replace(/\/+$/, '');
     this.authToken = options.authToken || null;
+    this.timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 8000;
+    this.maxRetries = typeof options.maxRetries === 'number' ? options.maxRetries : 2;
+    this.offlineQueueKey = options.offlineQueueKey || 'biolabcalc_offline_mutation_queue';
     this._fetch = options.fetchImpl || ((...args) => fetch(...args));
+    this._syncListeners = new Set();
+    this._replayingQueue = false;
+    this._memoryQueue = null;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this._onlineHandler = () => {
+        this.replayOfflineQueue().catch(() => {});
+      };
+      window.addEventListener('online', this._onlineHandler);
+    }
+  }
+
+  _loadQueue() {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+      try {
+        const raw = localStorage.getItem(this.offlineQueueKey);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_e) {
+        return [];
+      }
+    }
+    return Array.isArray(this._memoryQueue) ? this._memoryQueue : [];
+  }
+
+  _saveQueue(items) {
+    const clean = Array.isArray(items) ? items : [];
+    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+      try {
+        localStorage.setItem(this.offlineQueueKey, JSON.stringify(clean));
+      } catch (_e) {}
+    }
+    this._memoryQueue = clean;
+    this._syncToIndexedDb(clean);
+  }
+
+  _syncToIndexedDb(items) {
+    if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') return;
+    try {
+      const req = indexedDB.open('biolabcalc_offline_sync', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('queue')) {
+          db.createObjectStore('queue', { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          const tx = db.transaction('queue', 'readwrite');
+          const store = tx.objectStore('queue');
+          store.clear();
+          for (const item of items) {
+            store.put(item);
+          }
+          tx.oncomplete = () => db.close();
+        } catch (_e) {}
+      };
+    } catch (_e) {}
+  }
+
+  subscribeSyncState(fn) {
+    if (typeof fn === 'function') this._syncListeners.add(fn);
+    return () => this._syncListeners.delete(fn);
+  }
+
+  getSyncState() {
+    const items = this._loadQueue();
+    const errorCount = items.filter((i) => i && i.status === 'error').length;
+    const pendingCount = items.length;
+    let status = 'online';
+    if (errorCount > 0) status = 'sync_error';
+    else if (pendingCount > 0) status = 'offline_pending';
+    return { status, pendingCount, errorCount, items };
+  }
+
+  _emitSyncState() {
+    const state = this.getSyncState();
+    for (const fn of this._syncListeners) {
+      try {
+        fn(state);
+      } catch (_e) {}
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('biolabcalc:sync-state', { detail: state }));
+      } catch (_e) {}
+    }
+    return state;
+  }
+
+  _isQueueableMutation(method, path) {
+    const m = String(method || 'GET').toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(m)) return false;
+    return String(path || '').startsWith('/inventory/') && !String(path || '').includes('/undo');
+  }
+
+  _enqueueOfflineMutation({ method, path, body, headers }) {
+    const items = this._loadQueue();
+    const entry = {
+      id: `off-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      method,
+      path,
+      body,
+      headers: headers || {},
+      status: 'pending',
+      error: null,
+      timestamp: new Date().toISOString(),
+    };
+    items.push(entry);
+    this._saveQueue(items);
+    this._emitSyncState();
+    return entry;
+  }
+
+  async replayOfflineQueue() {
+    if (this._replayingQueue) return this.getSyncState();
+    this._replayingQueue = true;
+    try {
+      const items = this._loadQueue();
+      const remaining = [];
+      for (let idx = 0; idx < items.length; idx++) {
+        const item = Object.assign({}, items[idx]);
+        try {
+          await this._rawRequest(item.path, {
+            method: item.method,
+            body: item.body,
+            headers: item.headers || {},
+            skipOfflineQueue: true,
+          });
+        } catch (err) {
+          if (err instanceof ELNApiError && err.status >= 400 && err.status < 500) {
+            item.status = 'error';
+            item.error = err.message;
+            remaining.push(item, ...items.slice(idx + 1));
+            break;
+          }
+          item.status = 'pending';
+          remaining.push(item, ...items.slice(idx + 1));
+          break;
+        }
+      }
+      this._saveQueue(remaining);
+      return this._emitSyncState();
+    } finally {
+      this._replayingQueue = false;
+    }
   }
 
   setAuthToken(token) {
@@ -49,37 +199,105 @@ export class ELNApiClient {
     return full;
   }
 
-  async request(path, options = {}) {
-    const { method = 'GET', body = null, query = null, headers = {} } = options;
+  async _rawRequest(path, options = {}) {
+    const {
+      method = 'GET',
+      body = null,
+      query = null,
+      headers = {},
+      timeoutMs = this.timeoutMs,
+      maxRetries = this.maxRetries,
+    } = options;
     const reqHeaders = Object.assign({ Accept: 'application/json' }, headers);
     if (this.authToken && !reqHeaders.Authorization) {
       reqHeaders.Authorization = `Bearer ${this.authToken}`;
     }
 
-    const fetchOpts = { method, headers: reqHeaders };
-    if (body !== null && body !== undefined) {
-      if (typeof FormData !== 'undefined' && body instanceof FormData) {
-        fetchOpts.body = body;
-      } else {
-        reqHeaders['Content-Type'] = 'application/json';
-        fetchOpts.body = JSON.stringify(body);
+    const url = this._buildUrl(path, query);
+    const totalAttempts = Math.max(1, 1 + Number(maxRetries || 0));
+    let lastErr = null;
+
+    for (let attempt = 0; attempt < totalAttempts; attempt++) {
+      const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      let timer = null;
+      const fetchOpts = { method, headers: Object.assign({}, reqHeaders) };
+      if (controller) fetchOpts.signal = controller.signal;
+      if (body !== null && body !== undefined) {
+        if (typeof FormData !== 'undefined' && body instanceof FormData) {
+          fetchOpts.body = body;
+        } else {
+          fetchOpts.headers['Content-Type'] = 'application/json';
+          fetchOpts.body = JSON.stringify(body);
+        }
+      }
+
+      if (controller && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          try { controller.abort(); } catch (_e) {}
+        }, timeoutMs);
+      }
+
+      try {
+        const resp = await this._fetch(url, fetchOpts);
+        const contentType = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
+        const isJson = contentType.includes('application/json');
+        const parsed = isJson
+          ? await resp.json().catch(() => null)
+          : await resp.text().catch(() => '');
+
+        if (!resp.ok) {
+          const msg = (parsed && typeof parsed === 'object' && (parsed.detail || parsed.error || parsed.message))
+            || `HTTP ${resp.status} for ${method} ${url}`;
+          const err = new ELNApiError(String(msg), resp.status, parsed);
+          if (resp.status >= 400 && resp.status < 500) {
+            throw err; // Never retry 4xx client/validation errors
+          }
+          lastErr = err;
+        } else {
+          return parsed;
+        }
+      } catch (err) {
+        if (err instanceof ELNApiError && err.status >= 400 && err.status < 500) {
+          throw err;
+        }
+        lastErr = err;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+
+      if (attempt < totalAttempts - 1) {
+        const delay = Math.min(400, 40 * Math.pow(2, attempt));
+        await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
+    throw lastErr || new ELNApiError(`Request failed for ${method} ${url}`, 0, null);
+  }
 
-    const url = this._buildUrl(path, query);
-    const resp = await this._fetch(url, fetchOpts);
-    const contentType = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
-    const isJson = contentType.includes('application/json');
-    const parsed = isJson
-      ? await resp.json().catch(() => null)
-      : await resp.text().catch(() => '');
-
-    if (!resp.ok) {
-      const msg = (parsed && typeof parsed === 'object' && (parsed.detail || parsed.error || parsed.message))
-        || `HTTP ${resp.status} for ${method} ${url}`;
-      throw new ELNApiError(String(msg), resp.status, parsed);
+  async request(path, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    try {
+      return await this._rawRequest(path, options);
+    } catch (err) {
+      if (
+        !options.skipOfflineQueue
+        && this._isQueueableMutation(method, path)
+        && !(err instanceof ELNApiError && err.status >= 400 && err.status < 500)
+      ) {
+        const queued = this._enqueueOfflineMutation({
+          method,
+          path,
+          body: options.body ?? null,
+          headers: options.headers || {},
+        });
+        return {
+          status: 'queued_offline',
+          queued_offline: true,
+          offline_id: queued.id,
+          queued_item: queued,
+        };
+      }
+      throw err;
     }
-    return parsed;
   }
 
   get(path, query = null) {
@@ -310,6 +528,10 @@ export class ELNApiClient {
 
   undoPipette(tubeId, payload) {
     return this.post(`/inventory/tubes/${encodeURIComponent(tubeId)}/undo-pipette`, payload);
+  }
+
+  undoLastMutation(payload = {}) {
+    return this.post('/inventory/undo', payload);
   }
 
   getStandaloneVisualHtmlUrl(theme = 'minimal-light') {
