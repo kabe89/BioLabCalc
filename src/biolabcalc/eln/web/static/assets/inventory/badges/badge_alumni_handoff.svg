@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Alumni Offboarding Reassignment Badge">
+  <title>Alumni Offboarding Reassignment Badge</title>
+  <circle cx="60" cy="60" r="50" fill="#6D28D9" stroke="#4C1D95" stroke-width="4.5"/>
+  <circle cx="60" cy="60" r="43" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5"/>
+  <rect x="28" y="42" width="26" height="32" rx="3" fill="#EDE9FE" stroke="#4C1D95" stroke-width="2.2"/>
+  <rect x="66" y="42" width="26" height="32" rx="3" fill="#FFFFFF" stroke="#4C1D95" stroke-width="2.2"/>
+  <path d="M48 58 L72 58 M65 51 L73 58 L65 65" fill="none" stroke="#FDE047" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="94" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="800" fill="#FFFFFF">HANDOFF</text>
+</svg>

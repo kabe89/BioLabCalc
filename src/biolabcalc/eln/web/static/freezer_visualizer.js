@@ -179,6 +179,9 @@ export class FreezerVisualizer {
     if (low.includes('erlenmeyer') || low.includes('baffled') || low.includes('shake flask')) {
       return 'vessel_erlenmeyer_shaker_half_50.svg';
     }
+    if (low.includes('amicon') || low.includes('concentrator') || low.includes('spin filter')) return 'amicon_spin_concentrator.svg';
+    if (low.includes('fplc') || low.includes('sec') || low.includes('column')) return 'fplc_sec_column.svg';
+    if (low.includes('spr') || low.includes('sensor chip')) return 'spr_sensor_chip.svg';
     if (low.includes('0.2') && low.includes('pcr')) return 'vessel_02ml_pcr_half_50.svg';
     if (low.includes('0.5') && low.includes('micro')) return 'vessel_05ml_microfuge_half_50.svg';
     if (low.includes('1.5') && low.includes('micro')) return 'vessel_15ml_microfuge_half_50.svg';
@@ -340,7 +343,7 @@ export class FreezerVisualizer {
       if (u.alumni_count > 0) {
         alertChips.push(
           `<span class="viz-alert-chip">`
-          + `<img src="/static/assets/inventory/badges/status_alumni_handoff.svg" alt="" width="14" height="14"/>`
+          + `<img src="/static/assets/inventory/badges/badge_alumni_handoff.svg" alt="" width="14" height="14"/>`
           + ` Alumni ${u.alumni_count}</span>`
         );
       }

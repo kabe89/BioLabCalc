@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Purified Protein QC Pass Badge">
+  <title>Purified Protein QC Pass Badge</title>
+  <circle cx="60" cy="60" r="50" fill="#166534" stroke="#14532D" stroke-width="4.5"/>
+  <circle cx="60" cy="60" r="43" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5"/>
+  <path d="M26 72 L44 72 Q52 72 56 36 Q60 18 64 36 Q68 72 76 72 L94 72" fill="none" stroke="#BBF7D0" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="84" cy="40" r="14" fill="#FFFFFF" stroke="#14532D" stroke-width="2.5"/>
+  <path d="M77 40 L82 45 L91 34" fill="none" stroke="#166534" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="95" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="800" fill="#FFFFFF">QC PASS</text>
+</svg>

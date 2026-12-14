@@ -218,6 +218,10 @@ VALID_TUBE_TYPES: Tuple[str, ...] = (
     "250 mL baffled Erlenmeyer",
     "250 mL shake flask",
     "1 L shake flask",
+    "Amicon spin concentrator",
+    "15 mL Amicon spin concentrator",
+    "FPLC SEC column",
+    "SPR sensor chip",
 )
 
 VALID_PREP_SCALES: Tuple[str, ...] = (

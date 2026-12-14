@@ -69,6 +69,11 @@ VESSEL_ASSET_MAP: Dict[str, Tuple[str, float, float, float]] = {
     "250 mL baffled Erlenmeyer": ("vessel_erlenmeyer_shaker_half_50.svg", 250000.0, 2000.0, 25000.0),
     "250 mL shake flask": ("vessel_erlenmeyer_shaker_half_50.svg", 250000.0, 2000.0, 25000.0),
     "1 L shake flask": ("vessel_erlenmeyer_shaker_half_50.svg", 1000000.0, 5000.0, 100000.0),
+    # v3.1.0 specialized structural & chromatography vessels
+    "Amicon spin concentrator": ("amicon_spin_concentrator.svg", 15000.0, 200.0, 500.0),
+    "15 mL Amicon spin concentrator": ("amicon_spin_concentrator.svg", 15000.0, 200.0, 500.0),
+    "FPLC SEC column": ("fplc_sec_column.svg", 24000.0, 500.0, 2000.0),
+    "SPR sensor chip": ("spr_sensor_chip.svg", 200.0, 10.0, 20.0),
 }
 
 CONTAINER_ASSET_MAP: Dict[str, str] = {
@@ -79,6 +84,14 @@ CONTAINER_ASSET_MAP: Dict[str, str] = {
     "16x24": "plate_384_well.svg",
     "Cryo-EM UniPuck": "container_cryo_puck_16.svg",
     "cryo_puck_16": "container_cryo_puck_16.svg",
+    "cryo_unipuck_16slot": "cryo_unipuck_16slot.svg",
+    "Cryo-EM UniPuck 16-slot": "cryo_unipuck_16slot.svg",
+    "cryo_autogrid_box_4slot": "cryo_autogrid_box_4slot.svg",
+    "Cryo-EM AutoGrid Box": "cryo_autogrid_box_4slot.svg",
+    "qpcr_optical_plate_96": "qpcr_optical_plate_96.svg",
+    "96-well qPCR plate": "qpcr_optical_plate_96.svg",
+    "crystal_sitting_drop_tray": "crystal_sitting_drop_tray.svg",
+    "Crystallization tray": "crystal_sitting_drop_tray.svg",
     "90 mm Petri dish": "container_petri_dish_agar.svg",
     "96-well deep-well block": "container_deepwell_96.svg",
     "25-slide box": "container_slide_box_25.svg",
@@ -94,6 +107,27 @@ UNIT_ASSET_MAP: Dict[str, Tuple[str, str]] = {
     "4C": ("unit_4c_glass_fridge.svg", "#059669"),
     "LN2": ("unit_ln2_dewar_tank.svg", "#7C3AED"),
     "ambient": ("unit_ambient_reagent_shelf.svg", "#D97706"),
+    "desiccator": ("desiccator_cabinet.svg", "#B45309"),
+}
+
+# Maps semantic alert / status / governance badge keys to packaged badge SVG filenames (v3.1.0)
+BADGE_ASSET_MAP: Dict[str, str] = {
+    "dmso_hygroscopic": "badge_dmso_hygroscopic.svg",
+    "ft_warning": "badge_ft_warning.svg",
+    "ft_critical": "badge_ft_critical.svg",
+    "qc_purified_pass": "badge_qc_purified_pass.svg",
+    "sync_online": "badge_sync_online.svg",
+    "sync_offline_pending": "badge_sync_offline_pending.svg",
+    "sync_error": "badge_sync_error.svg",
+    "qr_cryo_label": "badge_qr_cryo_label.svg",
+    "readonly_safe": "badge_readonly_safe.svg",
+    "write_mode_live": "badge_write_mode_live.svg",
+    "communal_stock": "badge_communal_stock.svg",
+    "personal_tube": "badge_personal_tube.svg",
+    "alumni_handoff": "badge_alumni_handoff.svg",
+    "audit_verified": "badge_audit_verified.svg",
+    "dry_run_preview": "badge_dry_run_preview.svg",
+    "beginner_tooltip_help": "badge_beginner_tooltip_help.svg",
 }
 
 SAMPLE_TYPE_PALETTE: Dict[str, str] = {
@@ -361,6 +395,8 @@ def normalize_unit_type(storage_temp: Optional[str]) -> str:
         return "4C"
     if "rt" in low or "ambient" in low or "22c" in low or "25c" in low or "room" in low:
         return "ambient"
+    if "desiccator" in low or "drycabinet" in low or "drybox" in low or "rh" in low:
+        return "desiccator"
     return "-80C"
 
 
@@ -368,6 +404,17 @@ def resolve_unit_asset(storage_temp: Optional[str]) -> Tuple[str, str]:
     """Return (unit_svg_filename, accent_hex) for a storage temperature / unit type."""
     key = normalize_unit_type(storage_temp)
     return UNIT_ASSET_MAP.get(key, UNIT_ASSET_MAP["-80C"])
+
+
+def resolve_badge_asset(badge_key: Optional[str]) -> str:
+    """Return packaged badge SVG filename for status/safety/governance indicator keys."""
+    raw = (badge_key or "").strip().lower()
+    if raw in BADGE_ASSET_MAP:
+        return BADGE_ASSET_MAP[raw]
+    for k, fname in BADGE_ASSET_MAP.items():
+        if raw in k or k in raw:
+            return fname
+    return "badge_beginner_tooltip_help.svg"
 
 
 def resolve_container_asset(container_type: Optional[str]) -> str:
@@ -379,8 +426,14 @@ def resolve_container_asset(container_type: Optional[str]) -> str:
     for k, fname in CONTAINER_ASSET_MAP.items():
         if k.lower() == low:
             return fname
+    if "autogrid" in low:
+        return "cryo_autogrid_box_4slot.svg"
     if "unipuck" in low or "puck" in low:
         return "container_cryo_puck_16.svg"
+    if "qpcr" in low:
+        return "qpcr_optical_plate_96.svg"
+    if "sitting" in low or "crystal" in low:
+        return "crystal_sitting_drop_tray.svg"
     if "petri" in low or "agar" in low:
         return "container_petri_dish_agar.svg"
     if "deep" in low and "well" in low:
@@ -422,6 +475,12 @@ def resolve_vessel_spec(tube_type: Optional[str]) -> Tuple[str, float, float, fl
         return VESSEL_ASSET_MAP["2.0 mL cryovial"]
     if "0.5" in low:
         return VESSEL_ASSET_MAP["0.5 mL microfuge"]
+    if "amicon" in low or "concentrator" in low or "spin filter" in low:
+        return VESSEL_ASSET_MAP["Amicon spin concentrator"]
+    if "fplc" in low or "sec" in low or "column" in low:
+        return VESSEL_ASSET_MAP["FPLC SEC column"]
+    if "spr" in low or "sensor chip" in low:
+        return VESSEL_ASSET_MAP["SPR sensor chip"]
     if "0.2" in low or "pcr" in low:
         return VESSEL_ASSET_MAP["0.2 mL PCR"]
     return VESSEL_ASSET_MAP[""]
@@ -443,8 +502,9 @@ def estimate_volume_state(fill_fraction: float) -> str:
 
 
 def _vessel_state_filename(base_asset: str, state_slug: str) -> str:
+    if not re.search(r"_(empty_0|critical_10|low_25|half_50|high_75|full_95)\.svg$", base_asset):
+        return base_asset
     stem = re.sub(r"_(empty_0|critical_10|low_25|half_50|high_75|full_95)\.svg$", "", base_asset)
-    stem = stem.replace(".svg", "")
     return f"{stem}_{state_slug}.svg"
 
 

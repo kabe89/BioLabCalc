@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 120" role="img" aria-label="Read-Only Safe Mode Pill Badge">
+  <title>Read-Only Safe Mode Pill Badge</title>
+  <rect x="6" y="34" width="238" height="52" rx="26" fill="#E0F2FE" stroke="#075985" stroke-width="3.5"/>
+  <circle cx="36" cy="60" r="13" fill="#075985"/>
+  <rect x="30" y="59" width="12" height="9" rx="2" fill="#FFFFFF"/>
+  <path d="M32.5 59 V56 A3.5 3.5 0 0 1 39.5 56 V59" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+  <text x="64" y="66" font-family="sans-serif" font-size="14.5" font-weight="800" letter-spacing="0.4" fill="#0C4A6E">READ-ONLY SAFE</text>
+</svg>

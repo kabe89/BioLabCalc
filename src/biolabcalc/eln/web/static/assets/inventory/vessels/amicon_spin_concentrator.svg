@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Amicon Spin Concentrator">
+  <title>Amicon Spin Concentrator</title>
+  <defs>
+    <linearGradient id="blc-v31-amicon-tube" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.9"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#CBD5E1" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="blc-v31-amicon-cap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="50%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1E40AF"/>
+    </linearGradient>
+  </defs>
+  <rect x="38" y="10" width="44" height="14" rx="3" fill="url(#blc-v31-amicon-cap)" stroke="#0F172A" stroke-width="2"/>
+  <line x1="45" y1="12" x2="45" y2="22" stroke="#93C5FD" stroke-width="1.2"/>
+  <line x1="55" y1="12" x2="55" y2="22" stroke="#93C5FD" stroke-width="1.2"/>
+  <line x1="65" y1="12" x2="65" y2="22" stroke="#93C5FD" stroke-width="1.2"/>
+  <line x1="75" y1="12" x2="75" y2="22" stroke="#93C5FD" stroke-width="1.2"/>
+  <path d="M40 24 L80 24 L80 86 L65 109 Q60 113 55 109 L40 86 Z" fill="url(#blc-v31-amicon-tube)" stroke="#1E293B" stroke-width="2"/>
+  <path d="M46 26 L74 26 L71 76 L60 84 L49 76 Z" fill="#E0F2FE" fill-opacity="0.8" stroke="#0284C7" stroke-width="1.5"/>
+  <polygon points="50,48 70,58 68,75 60,81 52,75" fill="#0EA5E9" fill-opacity="0.72"/>
+  <line x1="50" y1="44" x2="70" y2="54" stroke="#0369A1" stroke-width="2" stroke-dasharray="2 1.5"/>
+  <path d="M46 90 L74 90 L64 107 Q60 110 56 107 Z" fill="#BAE6FD" fill-opacity="0.7"/>
+  <text x="60" y="39" text-anchor="middle" font-family="sans-serif" font-size="7.5" font-weight="700" fill="#0F172A">10 kDa</text>
+</svg>

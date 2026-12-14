@@ -1155,6 +1155,26 @@ export class FreezerGrid {
    * @param {string} coord - Well coordinate (e.g., 'C4')
    * @returns {void}
    */
+  _vesselAssetForTube(tubeType = '') {
+    const low = String(tubeType || '').toLowerCase();
+    if (low.includes('amicon') || low.includes('concentrator')) return 'amicon_spin_concentrator.svg';
+    if (low.includes('fplc') || low.includes('sec') || low.includes('column')) return 'fplc_sec_column.svg';
+    if (low.includes('spr') || low.includes('sensor chip')) return 'spr_sensor_chip.svg';
+    if (low.includes('carboy')) return 'vessel_carboy_half_50.svg';
+    if (low.includes('amber')) return 'vessel_amber_bottle_half_50.svg';
+    if (low.includes('cuvette') || low.includes('quartz')) return 'vessel_glass_cuvette_half_50.svg';
+    if (low.includes('nmr')) return 'vessel_nmr_tube_half_50.svg';
+    if (low.includes('scintillation') || low.includes('hplc')) return 'vessel_scintillation_vial_half_50.svg';
+    if (low.includes('t25') || low.includes('t75') || low.includes('t175') || low.includes('culture flask')) return 'vessel_culture_flask_t75_half_50.svg';
+    if (low.includes('erlenmeyer') || low.includes('baffled') || low.includes('shake flask')) return 'vessel_erlenmeyer_shaker_half_50.svg';
+    if (low.includes('0.2') && low.includes('pcr')) return 'vessel_02ml_pcr_half_50.svg';
+    if (low.includes('0.5') && low.includes('micro')) return 'vessel_05ml_microfuge_half_50.svg';
+    if (low.includes('50') && low.includes('conical')) return 'vessel_50ml_conical_half_50.svg';
+    if (low.includes('15') && low.includes('conical')) return 'vessel_15ml_conical_half_50.svg';
+    if (low.includes('2.0') || low.includes('cryovial')) return 'vessel_20ml_cryovial_half_50.svg';
+    return 'vessel_15ml_microfuge_half_50.svg';
+  }
+
   _handleSlotClick(coord) {
     const tube = this.activeBox.tubes.get(coord);
     if (!tube) {

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Printable Cryo-Label QR Preview">
+  <title>Printable Cryo-Label QR Preview</title>
+  <circle cx="60" cy="60" r="50" fill="#1E293B" stroke="#0F172A" stroke-width="4.5"/>
+  <circle cx="60" cy="60" r="43" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5"/>
+  <rect x="26" y="34" width="68" height="52" rx="4" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+  <rect x="32" y="40" width="14" height="14" fill="none" stroke="#0F172A" stroke-width="2.5"/>
+  <rect x="36" y="44" width="6" height="6" fill="#0F172A"/>
+  <rect x="32" y="64" width="14" height="14" fill="none" stroke="#0F172A" stroke-width="2.5"/>
+  <rect x="36" y="68" width="6" height="6" fill="#0F172A"/>
+  <rect x="52" y="40" width="6" height="6" fill="#0F172A"/>
+  <rect x="60" y="48" width="6" height="6" fill="#0F172A"/>
+  <rect x="52" y="56" width="6" height="6" fill="#0F172A"/>
+  <line x1="70" y1="45" x2="88" y2="45" stroke="#0F172A" stroke-width="2.5"/>
+  <line x1="70" y1="54" x2="88" y2="54" stroke="#475569" stroke-width="2"/>
+  <line x1="70" y1="63" x2="86" y2="63" stroke="#475569" stroke-width="2"/>
+  <text x="79" y="77" text-anchor="middle" font-family="monospace" font-size="7.5" font-weight="800" fill="#0284C7">-80C</text>
+</svg>

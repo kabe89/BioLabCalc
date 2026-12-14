@@ -76,12 +76,12 @@ def build_pages_demo(output_dir: Optional[Union[str, Path]] = None) -> Path:
     # 3. Generate standalone Visual Cold-Chain Inventory Demo
     _safe_write_text(out_dir / "inventory.html", _build_demo_inventory_html())
 
-    # Dynamic CLI subcommand count
-    cli_file = repo_root / "src" / "biolabcalc" / "cli.py"
-    if cli_file.exists():
-        cli_count = len(re.findall(r'subparsers\.add_parser\(', cli_file.read_text(encoding="utf-8")))
-    else:
-        cli_count = 44
+    # Dynamic CLI subcommand count across cli.py and cli_inventory.py
+    cli_cmds: set[str] = set()
+    for p_cli in (repo_root / "src" / "biolabcalc" / "cli.py", repo_root / "src" / "biolabcalc" / "cli_inventory.py"):
+        if p_cli.exists():
+            cli_cmds.update(re.findall(r'\bsubparsers\.add_parser\(\s*["\']([a-zA-Z0-9_\-]+)["\']', p_cli.read_text(encoding="utf-8")))
+    cli_count = len(cli_cmds) if cli_cmds else 70
 
     # 3. Generate Main Landing Page (index.html)
     index_html = f"""<!DOCTYPE html>

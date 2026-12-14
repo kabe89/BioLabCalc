@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 120" role="img" aria-label="Cold-Room Offline Pending Sync Pill">
+  <title>Cold-Room Offline Pending Sync Pill</title>
+  <rect x="6" y="34" width="238" height="52" rx="26" fill="#FEF3C7" stroke="#92400E" stroke-width="3.5"/>
+  <circle cx="36" cy="60" r="13" fill="#92400E"/>
+  <path d="M36 51 L36 69 M28 60 L44 60 M30.5 54.5 L41.5 65.5 M41.5 54.5 L30.5 65.5" stroke="#FEF3C7" stroke-width="2.2" stroke-linecap="round"/>
+  <text x="64" y="66" font-family="sans-serif" font-size="14.5" font-weight="800" letter-spacing="0.4" fill="#78350F">OFFLINE QUEUE</text>
+</svg>
