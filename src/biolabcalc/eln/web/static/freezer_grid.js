@@ -127,8 +127,30 @@ export class FreezerGrid {
     if (typeof this.options.apiClient.getHierarchy === 'function') {
       try {
         const hier = await this.options.apiClient.getHierarchy();
-        if (hier && Array.isArray(hier.boxes)) {
-          this._boxCatalog = hier.boxes;
+        if (hier) {
+          const collected = [];
+          const seen = new Set();
+          const addBox = (b) => {
+            if (!b || typeof b !== 'object') return;
+            const bid = b.box_id || b.id;
+            if (bid && seen.has(bid)) return;
+            if (bid) seen.add(bid);
+            collected.push(b);
+          };
+          if (Array.isArray(hier.boxes)) {
+            hier.boxes.forEach(addBox);
+          }
+          const rooms = Array.isArray(hier.hierarchy) ? hier.hierarchy : [];
+          for (const room of rooms) {
+            for (const unit of (room.units || [])) {
+              for (const rack of (unit.racks || [])) {
+                for (const box of (rack.boxes || [])) {
+                  addBox(box);
+                }
+              }
+            }
+          }
+          this._boxCatalog = collected;
         }
       } catch (_err) {
         // Non-fatal: box switcher simply uses current activeBox
@@ -167,8 +189,8 @@ export class FreezerGrid {
         compositionSummary: raw.compositionSummary || raw.composition_summary || '',
         customFields: raw.customFields || raw.custom_fields || {},
         referenceNumber: raw.referenceNumber || raw.reference_number || '',
-        concentration: raw.concentration ?? raw.conc_value ?? 0,
-        concentrationUnits: raw.concentrationUnits || raw.conc_unit || raw.units || 'mg/mL',
+        concentration: raw.concentration_value ?? raw.concentration ?? raw.conc_value ?? 0,
+        concentrationUnits: raw.concentration_unit || raw.concentrationUnits || raw.conc_unit || raw.units || 'mg/mL',
         volumeUl: raw.volumeUl ?? raw.volume_ul ?? 0,
         initialVolumeUl: raw.initialVolumeUl ?? raw.initial_volume_ul ?? null,
         tubeType: raw.tubeType || raw.tube_type || '1.5 mL microfuge',
@@ -862,13 +884,30 @@ export class FreezerGrid {
             <input name="aliquots" type="number" min="1" max="50" value="1" style="width:100%; padding:6px; margin-top:3px;" />
           </label>
           <label style="font-size:0.8rem;">Volume
-            <input name="volume_ul" type="number" step="any" placeholder="100" style="width:100%; padding:6px; margin-top:3px;" />
+            <input name="volume_value" type="number" step="any" min="0" placeholder="100" style="width:100%; padding:6px; margin-top:3px;" />
           </label>
-          <label style="font-size:0.8rem;">Unit
+          <label style="font-size:0.8rem;">Volume Unit
             <select name="volume_unit" style="width:100%; padding:6px; margin-top:3px;">
-              <option value="uL">uL</option>
+              <option value="uL">µL</option>
               <option value="mL">mL</option>
               <option value="L">L</option>
+              <option value="nL">nL</option>
+            </select>
+          </label>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+          <label style="font-size:0.8rem;">Concentration (optional)
+            <input name="concentration_value" type="number" step="any" min="0" placeholder="e.g. 2.5" style="width:100%; padding:6px; margin-top:3px;" />
+          </label>
+          <label style="font-size:0.8rem;">Concentration Unit
+            <select name="concentration_unit" style="width:100%; padding:6px; margin-top:3px;">
+              <option value="mg/mL">mg/mL</option>
+              <option value="ng/µL">ng/µL</option>
+              <option value="µM">µM</option>
+              <option value="mM">mM</option>
+              <option value="M">M</option>
+              <option value="X">X</option>
+              <option value="U/µL">U/µL</option>
             </select>
           </label>
         </div>
@@ -950,7 +989,13 @@ export class FreezerGrid {
         const v = pair.querySelector('.cf-val').value.trim();
         if (k) customFields[k] = v;
       }
-      const volRaw = form.volume_ul.value.trim();
+      const volInput = form.volume_value || form.volume_ul;
+      const volRaw = volInput ? volInput.value.trim() : '';
+      const parsedVol = volRaw !== '' ? parseFloat(volRaw) : null;
+      const concInput = form.concentration_value;
+      const concRaw = concInput ? concInput.value.trim() : '';
+      const parsedConc = concRaw !== '' ? parseFloat(concRaw) : null;
+      const concUnit = form.concentration_unit ? form.concentration_unit.value : 'mg/mL';
       const aliquots = Math.max(1, parseInt(form.aliquots.value || '1', 10) || 1);
       const startSlot = (form.slot.value || 'A1').trim().toUpperCase();
       const basePayload = {
@@ -960,8 +1005,10 @@ export class FreezerGrid {
         sample_type: form.sample_type.value.trim() || 'General',
         alt_names: form.alt_names.value ? form.alt_names.value.split(',').map((s) => s.trim()).filter(Boolean) : [],
         cycle_number: form.cycle_number.value.trim() || null,
-        volume_ul: volRaw ? parseFloat(volRaw) : null,
+        volume_value: (parsedVol !== null && Number.isFinite(parsedVol)) ? parsedVol : null,
         volume_unit: form.volume_unit.value,
+        concentration_value: (parsedConc !== null && Number.isFinite(parsedConc)) ? parsedConc : null,
+        concentration_unit: (parsedConc !== null && Number.isFinite(parsedConc)) ? concUnit : null,
         composition_summary: form.composition_summary.value.trim() || null,
         sequence: form.sequence.value.trim() || null,
         custom_fields: customFields
@@ -991,7 +1038,18 @@ export class FreezerGrid {
           }
           await this.hydrateFromBackend(this.activeBox.id);
         } else {
-          this.activeBox.tubes.set(startSlot, Object.assign({ tubeId: startSlot, boxPosition: startSlot, sampleName: basePayload.sample_name, sampleType: basePayload.sample_type }, basePayload));
+          const factor = this._volumeUnitFactor(basePayload.volume_unit);
+          const localVolUl = (basePayload.volume_value !== null) ? basePayload.volume_value * factor : 0;
+          this.activeBox.tubes.set(startSlot, Object.assign({
+            tubeId: startSlot,
+            boxPosition: startSlot,
+            sampleName: basePayload.sample_name,
+            sampleType: basePayload.sample_type,
+            volumeUl: localVolUl,
+            volumeUnit: basePayload.volume_unit === 'nL' ? 'uL' : (basePayload.volume_unit || 'uL'),
+            concentration: basePayload.concentration_value || 0,
+            concentrationUnits: basePayload.concentration_unit || 'mg/mL'
+          }, basePayload));
           this.render();
         }
         close();
@@ -1026,9 +1084,10 @@ export class FreezerGrid {
       this.displayTubeLineage(tube);
       if (this.options.apiClient && tube.tubeId) {
         Promise.resolve(this.options.apiClient.getTubeLineage(tube.tubeId))
-          .then((lineage) => {
-            if (lineage && typeof lineage === 'object') {
-              tube.lineage = Object.assign({}, tube.lineage || {}, lineage);
+          .then((resp) => {
+            if (resp && typeof resp === 'object') {
+              const lin = (resp.lineage && typeof resp.lineage === 'object') ? resp.lineage : resp;
+              tube.lineage = Object.assign({}, tube.lineage || {}, lin);
               this.displayTubeLineage(tube);
             }
           })
@@ -1046,6 +1105,28 @@ export class FreezerGrid {
       '"': '&quot;',
       "'": '&#39;'
     }[m]));
+  }
+
+  _volumeUnitFactor(unit) {
+    const u = String(unit || 'uL').trim().toLowerCase().replace('µ', 'u');
+    if (u === 'l') return 1000000;
+    if (u === 'ml') return 1000;
+    if (u === 'nl') return 0.001;
+    return 1;
+  }
+
+  _volumeUlToUnit(volumeUl, unit) {
+    const v = Number(volumeUl);
+    if (!Number.isFinite(v)) return 0;
+    const scaled = v / this._volumeUnitFactor(unit);
+    return Number(scaled.toFixed(6));
+  }
+
+  formatTubeVolume(volumeUl, displayUnit) {
+    const unit = displayUnit || 'µL';
+    const converted = this._volumeUlToUnit(volumeUl, unit);
+    const label = unit === 'uL' ? 'µL' : unit;
+    return `${converted} ${label}`;
   }
 
   /**
@@ -1072,8 +1153,7 @@ export class FreezerGrid {
       const boxPosEsc = this._escapeHtml(tube.boxPosition);
       const concEsc = this._escapeHtml(tube.concentration);
       const unitsEsc = this._escapeHtml(tube.concentrationUnits);
-      const volEsc = this._escapeHtml(tube.volumeUl);
-      const volUnitEsc = this._escapeHtml(tube.volumeUnit || 'µL');
+      const volFormattedEsc = this._escapeHtml(this.formatTubeVolume(tube.volumeUl, tube.volumeUnit || 'µL'));
       const ftEsc = this._escapeHtml(tube.freezeThawCycles);
       const maxFtEsc = this._escapeHtml(tube.maxFreezeThaw);
       const tempEsc = this._escapeHtml(tube.storageTemp);
@@ -1122,7 +1202,7 @@ export class FreezerGrid {
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
             <div style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">Remaining Volume</div>
             <div style="font-size:1.1rem; font-weight:700; font-family:var(--font-mono); color:var(--text-primary);">
-              ${volEsc} ${volUnitEsc}
+              ${volFormattedEsc}
             </div>
           </div>
           <div style="background:var(--bg-app); padding:10px; border-radius:6px; border:1px solid var(--border);">
@@ -1270,8 +1350,26 @@ export class FreezerGrid {
 
       const btnIncFT = drawerBody.querySelector('#btn-increment-ft');
       if (btnIncFT) {
-        btnIncFT.addEventListener('click', () => {
-          tube.freezeThawCycles += 1;
+        btnIncFT.addEventListener('click', async () => {
+          const prevFt = tube.freezeThawCycles || 0;
+          const nextFt = prevFt + 1;
+          if (this.options.apiClient && typeof this.options.apiClient.updateTube === 'function' && tube.tubeId) {
+            try {
+              const res = await this.options.apiClient.updateTube(tube.tubeId, { freeze_thaw_cycles: nextFt });
+              if (res && res.tube && res.tube.freeze_thaw_cycles !== undefined) {
+                tube.freezeThawCycles = res.tube.freeze_thaw_cycles;
+              } else {
+                tube.freezeThawCycles = nextFt;
+              }
+            } catch (err) {
+              tube.freezeThawCycles = prevFt;
+              console.warn('[FreezerGrid] Failed to persist freeze-thaw increment:', err);
+              return;
+            }
+          } else {
+            tube.freezeThawCycles = nextFt;
+          }
+          this.render();
           this.displayTubeLineage(tube);
         });
       }
@@ -1289,16 +1387,39 @@ export class FreezerGrid {
    */
   _renderLineageChain(lineage) {
     if (!lineage) return '<p style="color:var(--text-muted); font-size:0.8rem;">No lineage metadata available.</p>';
+    const lin = (lineage.lineage && typeof lineage.lineage === 'object') ? lineage.lineage : lineage;
+    const t = (lin.tube && typeof lin.tube === 'object') ? lin.tube : {};
+    const campaignDesc = (lin.campaign && (lin.campaign.name || lin.campaign.campaign_id))
+      || lin.campaign_id || lin.campaignName || lin.campaignId;
+    const dailyDesc = (lin.daily_entry && (lin.daily_entry.title || lin.daily_entry.entry_id))
+      || lin.daily_entry_id || lin.dailyEntry;
+    const constructDesc = (lin.construct && (lin.construct.name || lin.construct.construct_id))
+      || lin.construct_id || lin.constructId;
+    const poolDesc = (lin.fraction_pool && (lin.fraction_pool.name || lin.fraction_pool.pool_id))
+      || lin.pool_id || lin.fplcPoolId;
+    const nanodropDesc = lin.nanodrop_id || lin.nanoDropId;
+    const gelDesc = lin.gel_lane_id || lin.gelLaneId;
+    const bufferDesc = lin.buffer || t.composition_summary || t.buffer_or_solvent;
+    const parentDesc = lin.parent_tube_id || t.parent_tube_id || lin.parentTubeId;
+    const genVal = lin.generation ?? t.generation;
+    const genDesc = (genVal !== undefined && genVal !== null && genVal !== '') ? `Gen ${genVal}` : null;
+    const ancestorsDesc = Array.isArray(lin.ancestors) && lin.ancestors.length ? lin.ancestors.join(' -> ') : null;
+    const childrenDesc = Array.isArray(lin.child_tubes) && lin.child_tubes.length ? `${lin.child_tubes.length} child aliquot(s)` : null;
 
     const steps = [
-      { title: 'Originating Campaign', desc: lineage.campaignName || lineage.campaignId },
-      { title: 'Notebook Daily Entry', desc: lineage.dailyEntry },
-      { title: 'Expression Construct', desc: lineage.constructId },
-      { title: 'FPLC Fraction Pool', desc: lineage.fplcPoolId },
-      { title: 'QC UV-Vis NanoDrop', desc: lineage.nanoDropId },
-      { title: 'SDS-PAGE Gel Verification', desc: lineage.gelLaneId },
-      { title: 'Formulation Buffer', desc: lineage.buffer }
+      { title: 'Originating Campaign', desc: campaignDesc },
+      { title: 'Notebook Daily Entry', desc: dailyDesc },
+      { title: 'Expression Construct', desc: constructDesc },
+      { title: 'FPLC Fraction Pool', desc: poolDesc },
+      { title: 'QC UV-Vis NanoDrop', desc: nanodropDesc },
+      { title: 'SDS-PAGE Gel Verification', desc: gelDesc },
+      { title: 'Parent / Generation', desc: [parentDesc, genDesc, ancestorsDesc, childrenDesc].filter(Boolean).join(' • ') },
+      { title: 'Formulation Buffer', desc: bufferDesc }
     ].filter((s) => s.desc);
+
+    if (!steps.length) {
+      return '<p style="color:var(--text-muted); font-size:0.8rem;">No lineage metadata available.</p>';
+    }
 
     return steps.map((s) => `
       <div class="lineage-chain-item">
@@ -1333,6 +1454,8 @@ export class FreezerGrid {
     this.activeBox.tubes.set(coord, tubeData);
     this.render();
     if (this.options.apiClient) {
+      const unit = tubeData.volumeUnit || 'uL';
+      const volValue = this._volumeUlToUnit(tubeData.volumeUl ?? 0, unit);
       Promise.resolve(
         this.options.apiClient.placeTube({
           box_id: this.activeBox.id,
@@ -1340,9 +1463,10 @@ export class FreezerGrid {
           tube_id: tubeData.tubeId,
           sample_name: tubeData.sampleName,
           sample_type: tubeData.sampleType,
-          concentration: tubeData.concentration,
-          units: tubeData.concentrationUnits,
-          volume_ul: tubeData.volumeUl,
+          concentration_value: tubeData.concentration,
+          concentration_unit: tubeData.concentrationUnits,
+          volume_value: volValue,
+          volume_unit: unit,
           lineage: tubeData.lineage || {}
         })
       ).catch((err) => {
@@ -1357,6 +1481,22 @@ export class FreezerGrid {
         target_box_id: targetBoxId,
         target_slot: targetCoord
       });
+    }
+    let oldCoord = null;
+    let movedTube = null;
+    for (const [coord, t] of this.activeBox.tubes.entries()) {
+      if (t && t.tubeId === tubeId) {
+        oldCoord = coord;
+        movedTube = t;
+        break;
+      }
+    }
+    if (oldCoord !== null) {
+      this.activeBox.tubes.delete(oldCoord);
+    }
+    if (movedTube && (!targetBoxId || targetBoxId === this.activeBox.id)) {
+      const updatedTube = Object.assign({}, movedTube, { boxPosition: targetCoord });
+      this.activeBox.tubes.set(targetCoord, updatedTube);
     }
     this.render();
   }

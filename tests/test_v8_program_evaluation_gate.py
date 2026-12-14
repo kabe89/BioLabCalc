@@ -239,12 +239,15 @@ class TestV8ProgramEvaluationGate(unittest.TestCase):
         manifest_path = REPO_ROOT / ".ai_docs" / "asset_manifest.json"
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["schema_version"], "3.0.0")
-            self.assertEqual(manifest["total_assets"], 176)
-            svg_paths = [ASSET_ROOT / item["subdir"] / item["filename"] for item in manifest["assets"]]
+            self.assertIn(manifest["schema_version"], ("3.0.0", "3.1.0"))
+            self.assertEqual(manifest["total_assets"], 200)
+            svg_paths = [
+                ASSET_ROOT / item["path"] if "path" in item else ASSET_ROOT / item["subdir"] / item["filename"]
+                for item in manifest["assets"]
+            ]
         else:
             svg_paths = sorted(ASSET_ROOT.rglob("*.svg"))
-        self.assertEqual(len(svg_paths), 176)
+        self.assertEqual(len(svg_paths), 200)
 
         seen_ids = set()
         for p in svg_paths:

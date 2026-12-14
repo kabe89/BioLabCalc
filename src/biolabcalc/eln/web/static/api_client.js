@@ -377,72 +377,72 @@ export class ELNApiClient {
 
   // ---- Approvals ----
   listApprovals(entryId = 'all') {
-    return this.get(`/v1/approvals/history/${encodeURIComponent(entryId)}`);
+    return this.get(`/approvals/history/${encodeURIComponent(entryId)}`);
   }
 
   requestApproval(payload) {
-    return this.post('/v1/approvals/submit', payload);
+    return this.post('/approvals/submit', payload);
   }
 
   reviewApproval(entryId, payload) {
     if (payload && payload.approve === false) {
-      return this.post('/v1/approvals/request-changes', Object.assign({ entry_id: entryId }, payload));
+      return this.post('/approvals/request-changes', Object.assign({ entry_id: entryId }, payload));
     }
-    return this.post('/v1/approvals/sign', Object.assign({ entry_id: entryId }, payload));
+    return this.post('/approvals/sign', Object.assign({ entry_id: entryId }, payload));
   }
 
   // ---- Custom Experiments ----
   listCustomExperiments() {
-    return this.get('/v1/custom-experiments/templates');
+    return this.get('/custom-experiments/templates');
   }
 
   createCustomExperiment(payload) {
-    return this.post('/v1/custom-experiments/entries', payload);
+    return this.post('/custom-experiments/entries', payload);
   }
 
   getCustomExperiment(expId) {
-    return this.get(`/v1/custom-experiments/entries/${encodeURIComponent(expId)}`);
+    return this.get(`/custom-experiments/entries/${encodeURIComponent(expId)}`);
   }
 
   addCustomExperimentRow(expId, payload) {
-    return this.post(`/v1/custom-experiments/entries/${encodeURIComponent(expId)}`, payload);
+    return this.post(`/custom-experiments/entries/${encodeURIComponent(expId)}`, payload);
   }
 
   // ---- In Vivo, Purchases, Audit Logs, Progress Reports ----
   listInVivoStudies() {
-    return this.get('/v1/in-vivo/studies');
+    return this.get('/in-vivo/studies');
   }
 
   createInVivoStudy(payload) {
-    return this.post('/v1/in-vivo/studies', payload);
+    return this.post('/in-vivo/studies', payload);
   }
 
   listInVivoExperiments() {
-    return this.get('/v1/in-vivo/experiments');
+    return this.get('/in-vivo/experiments');
   }
 
   createInVivoExperiment(payload) {
-    return this.post('/v1/in-vivo/experiments', payload);
+    return this.post('/in-vivo/experiments', payload);
   }
 
   logInVivoObservation(studyId, payload) {
-    return this.post('/v1/in-vivo/observations', Object.assign({ subject_id: studyId }, payload));
+    return this.post('/in-vivo/observations', Object.assign({ subject_id: studyId }, payload));
   }
 
   listPurchases() {
-    return this.get('/v1/purchases');
+    return this.get('/purchases');
   }
 
   createPurchase(payload) {
-    return this.post('/v1/purchases', payload);
+    return this.post('/purchases', payload);
   }
 
   listAuditLogs(query = null) {
-    return this.get('/v1/logs', query);
+    return this.get('/logs', query);
   }
 
   generateProgressReport(payload = {}) {
-    return this.post('/v1/reports/progress', payload);
+    return this.post('/reports/progress', payload);
   }
 }
 

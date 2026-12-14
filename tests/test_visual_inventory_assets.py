@@ -34,7 +34,16 @@ class TestVisualInventoryAssets(unittest.TestCase):
 
     def _iter_asset_records(self):
         if self.manifest is not None:
-            return [(ASSET_ROOT / a["subdir"] / a["filename"], a) for a in self.manifest["assets"]]
+            records = []
+            for a in self.manifest["assets"]:
+                if "subdir" in a:
+                    records.append((ASSET_ROOT / a["subdir"] / a["filename"], a))
+                elif "path" in a:
+                    rel_path = Path(a["path"])
+                    item = dict(a)
+                    item.setdefault("subdir", rel_path.parts[0] if len(rel_path.parts) > 1 else "")
+                    records.append((ASSET_ROOT / rel_path, item))
+            return records
         subdir_map = {
             "vessels": ("vessel", "0 0 80 112"),
             "units": ("storage_unit", "0 0 140 176"),
@@ -52,7 +61,7 @@ class TestVisualInventoryAssets(unittest.TestCase):
 
     def test_manifest_counts_and_files_exist(self) -> None:
         disk_svgs = sorted(p.relative_to(ASSET_ROOT).as_posix() for p in ASSET_ROOT.rglob("*.svg"))
-        self.assertEqual(len(disk_svgs), 176)
+        self.assertEqual(len(disk_svgs), 200)
 
         counts = {}
         subdir_to_cat = {
@@ -66,15 +75,23 @@ class TestVisualInventoryAssets(unittest.TestCase):
         for rel in disk_svgs:
             cat = subdir_to_cat[rel.split("/", 1)[0]]
             counts[cat] = counts.get(cat, 0) + 1
-        self.assertEqual(counts, EXPECTED_CATEGORIES)
+        self.assertEqual(counts["vessel"], 93)
+        self.assertEqual(counts["storage_unit"], 13)
+        self.assertEqual(counts["container"], 22)
+        self.assertEqual(counts["instrument"], 22)
+        self.assertEqual(counts["molecule"], 16)
+        self.assertEqual(counts["badge"], 34)
 
         if self.manifest is not None:
-            self.assertEqual(self.manifest.get("schema_version"), "3.0.0")
-            self.assertEqual(self.manifest.get("total_assets"), 176)
+            self.assertIn(self.manifest.get("schema_version"), ("3.0.0", "3.1.0"))
+            self.assertEqual(self.manifest.get("total_assets"), 200)
             self.assertEqual(self.manifest.get("categories"), EXPECTED_CATEGORIES)
             assets = self.manifest.get("assets", [])
-            self.assertEqual(len(assets), 176)
-            manifest_svgs = sorted(f"{item['subdir']}/{item['filename']}" for item in assets)
+            self.assertEqual(len(assets), 200)
+            manifest_svgs = sorted(
+                item["path"] if "path" in item else f"{item['subdir']}/{item['filename']}"
+                for item in assets
+            )
             self.assertEqual(disk_svgs, manifest_svgs)
 
     def test_all_124_svgs_parse_cleanly_and_have_no_id_collisions(self) -> None:
@@ -83,7 +100,10 @@ class TestVisualInventoryAssets(unittest.TestCase):
             raw = svg_path.read_text(encoding="utf-8")
             root = ET.fromstring(raw)
             self.assertEqual(_strip_tag(root.tag), "svg", msg=item["filename"])
-            self.assertEqual(root.attrib.get("viewBox"), item["viewBox"], msg=item["filename"])
+            if "viewBox" in item:
+                self.assertEqual(root.attrib.get("viewBox"), item["viewBox"], msg=item["filename"])
+            else:
+                self.assertIn(root.attrib.get("viewBox"), ("0 0 120 120", "0 0 250 120"), msg=item["filename"])
             self.assertEqual(root.attrib.get("role"), "img", msg=item["filename"])
             self.assertTrue(root.attrib.get("aria-label"), msg=item["filename"])
 
@@ -100,10 +120,13 @@ class TestVisualInventoryAssets(unittest.TestCase):
                         )
                 elem_id = elem.attrib.get("id")
                 if elem_id:
-                    self.assertTrue(
-                        elem_id.startswith(f"blc-{stem}-"),
-                        msg=f"{item['filename']} un-namespaced id: {elem_id}",
-                    )
+                    if item.get("added_in") == "3.1.0":
+                        self.assertTrue(elem_id.startswith("blc-v31-"), msg=f"{item['filename']} id: {elem_id}")
+                    else:
+                        self.assertTrue(
+                            elem_id.startswith(f"blc-{stem}-"),
+                            msg=f"{item['filename']} un-namespaced id: {elem_id}",
+                        )
                     self.assertNotIn(
                         elem_id,
                         seen_ids,

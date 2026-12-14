@@ -19,7 +19,7 @@ from ...services.inventory_service import (
 from ..auth import PERM_INVENTORY_MOVE, PERM_INVENTORY_PLACE, UserSession, get_auth_service
 from ..router import Router
 
-router = Router(prefix="/api/inventory")
+router = Router(prefix="/api/v1/inventory")
 inventory_service = get_inventory_service()
 auth_service = get_auth_service()
 
@@ -161,21 +161,63 @@ def search_tubes(
     return {"status": "success", "count": len(tubes), "tubes": tubes}
 
 
+def _normalize_payload_volume_ul(payload: Dict[str, Any], legacy_keys: tuple) -> tuple:
+    """Normalize canonical (volume_value/volume + volume_unit) or legacy volume_ul payloads.
+
+    Supports L (* 1e6), mL (* 1e3), uL/µL (* 1), and nL (* 1e-3). Rejects ambiguous
+    mixed payloads combining legacy volume_ul/volume_each_ul with a non-uL volume_unit.
+    """
+    raw_unit = payload.get("volume_unit")
+    unit_clean = (str(raw_unit).strip() if raw_unit is not None else "")
+    unit_low = unit_clean.lower().replace("µ", "u")
+    if unit_low == "nl":
+        factor = 1e-3
+        vunit_norm = "uL"
+        is_non_ul = True
+    else:
+        vunit_norm = inventory_service_normalize_vol_unit(raw_unit)
+        factor = 1_000_000.0 if vunit_norm == "L" else (1000.0 if vunit_norm == "mL" else 1.0)
+        is_non_ul = vunit_norm in ("L", "mL")
+
+    if payload.get("volume_value") is not None:
+        return (float(payload["volume_value"]) * factor, vunit_norm, None)
+    if payload.get("volume") is not None:
+        return (float(payload["volume"]) * factor, vunit_norm, None)
+
+    for key in legacy_keys:
+        if key in payload and payload[key] is not None:
+            if unit_clean and is_non_ul:
+                return (
+                    0.0,
+                    vunit_norm,
+                    (
+                        {
+                            "status": "error",
+                            "code": "ambiguous_volume_payload",
+                            "message": (
+                                f"Ambiguous volume payload: '{key}' cannot be combined with "
+                                f"volume_unit={raw_unit!r}. Pass 'volume_value' with 'volume_unit' instead."
+                            ),
+                        },
+                        422,
+                    ),
+                )
+            return (float(payload[key]), "uL" if unit_clean == "" else vunit_norm, None)
+
+    return (0.0, vunit_norm, None)
+
+
 @router.post("/tubes/aliquots")
 @auth_service.require_permission(PERM_INVENTORY_PLACE)
-def place_aliquots(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
+def place_aliquots(payload: Dict[str, Any], current_user: Optional[UserSession] = None):
     """Place identical aliquots across multiple slots in one batch."""
     user_id = current_user.username if current_user else "active_researcher"
     slots = payload.get("slots")
     if not isinstance(slots, list) or not slots:
         raise ValueError("'slots' must be a non-empty list of slot strings.")
-    vunit_norm = inventory_service_normalize_vol_unit(payload.get("volume_unit"))
-    raw_vol = payload["volume_each_ul"] if "volume_each_ul" in payload else payload.get("volume_ul", payload.get("volume", 0.0))
-    v_f = float(raw_vol)
-    if "volume_each_ul" not in payload and "volume_ul" not in payload:
-        vol_each = v_f * 1_000_000.0 if vunit_norm == "L" else (v_f * 1000.0 if vunit_norm == "mL" else v_f)
-    else:
-        vol_each = v_f
+    vol_each, vunit_norm, err_resp = _normalize_payload_volume_ul(payload, ("volume_each_ul", "volume_ul"))
+    if err_resp is not None:
+        return err_resp
     tubes = inventory_service.place_aliquots(
         box_id=payload["box_id"],
         slots=slots,
@@ -199,16 +241,12 @@ def place_aliquots(payload: Dict[str, Any], current_user: Optional[UserSession] 
 
 @router.post("/tubes")
 @auth_service.require_permission(PERM_INVENTORY_PLACE)
-def place_tube(payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
+def place_tube(payload: Dict[str, Any], current_user: Optional[UserSession] = None):
     """Place a new tube or reagent bottle in inventory (auto-parsing shorthand like '10% APS')."""
     user_id = current_user.username if current_user else "active_researcher"
-    vol_raw = payload.get("volume_ul")
-    vunit_norm = inventory_service_normalize_vol_unit(payload.get("volume_unit"))
-    if vol_raw is None and payload.get("volume") is not None:
-        v = float(payload["volume"])
-        vol_ul = v * 1_000_000.0 if vunit_norm == "L" else (v * 1000.0 if vunit_norm == "mL" else v)
-    else:
-        vol_ul = float(vol_raw if vol_raw is not None else 0.0)
+    vol_ul, vunit_norm, err_resp = _normalize_payload_volume_ul(payload, ("volume_ul",))
+    if err_resp is not None:
+        return err_resp
 
     tube = inventory_service.place_tube(
         box_id=payload["box_id"],
