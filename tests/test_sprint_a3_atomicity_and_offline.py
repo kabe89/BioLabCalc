@@ -256,6 +256,45 @@ assert.ok(!gridText.includes('if (tube.volumeUl >= 10) tube.volumeUl -= 10'));
             proc = subprocess.run([node_bin, str(mjs)], capture_output=True, text=True, timeout=20)
             self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
 
+    def test_bulk_put_delete_and_transaction_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "bulk_tx.db")
+            store = SQLiteStore(db_path=db_path)
+            try:
+                conn = store._get_connection()
+                self.assertEqual(str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower(), "delete")
+                self.assertEqual(int(conn.execute("PRAGMA synchronous;").fetchone()[0]), 1)
+                self.assertEqual(int(conn.execute("PRAGMA temp_store;").fetchone()[0]), 2)
+
+                store.put_entities_bulk([
+                    ("kind_a", "1", {"v": 1}),
+                    ("kind_a", "2", {"v": 2}),
+                    ("kind_b", "1", {"v": 10}),
+                ])
+                self.assertEqual(len(store.list_entities("kind_a")), 2)
+                self.assertEqual(len(store.list_entities("kind_b")), 1)
+
+                with self.assertRaises(RuntimeError):
+                    with store.transaction():
+                        store.put_entities_bulk([("kind_a", "3", {"v": 3})])
+                        raise RuntimeError("abort tx")
+                self.assertIsNone(store.get_entity("kind_a", "3"))
+
+                deleted = store.delete_entities_by_types(("kind_a",))
+                self.assertEqual(deleted, 2)
+                self.assertEqual(len(store.list_entities("kind_a")), 0)
+                self.assertEqual(len(store.list_entities("kind_b")), 1)
+            finally:
+                store.close()
+
+        svc = get_inventory_service()
+        tube = next(iter(svc._tubes.values()))
+        d = tube.to_dict()
+        d["alt_names"].append("mutated_alias")
+        d["modifiers"]["mutated"] = True
+        self.assertNotIn("mutated_alias", tube.alt_names)
+        self.assertNotIn("mutated", tube.modifiers)
+
 
 if __name__ == "__main__":
     unittest.main()

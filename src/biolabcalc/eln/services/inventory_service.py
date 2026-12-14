@@ -148,7 +148,7 @@ class Box:
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize box to dictionary."""
-        return asdict(self)
+        return dict(self.__dict__)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Box":
@@ -252,7 +252,11 @@ class Tube:
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize tube to dictionary."""
-        return asdict(self)
+        d = dict(self.__dict__)
+        d["alt_names"] = list(self.alt_names)
+        d["modifiers"] = dict(self.modifiers) if self.modifiers else {}
+        d["custom_fields"] = dict(self.custom_fields) if self.custom_fields else {}
+        return d
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Tube":
@@ -508,16 +512,20 @@ class InventoryService:
         self._tubes = new_tubes
 
     def _persist_all_to_store(self) -> None:
+        rows: List[Tuple[str, str, Dict[str, Any]]] = []
         for r in self._rooms.values():
-            self._store.put_entity("inventory_room", r.room_id, r.to_dict())
+            rows.append(("inventory_room", r.room_id, r.to_dict()))
         for u in self._units.values():
-            self._store.put_entity("inventory_unit", u.unit_id, u.to_dict())
+            rows.append(("inventory_unit", u.unit_id, u.to_dict()))
         for rk in self._racks.values():
-            self._store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
+            rows.append(("inventory_rack", rk.rack_id, rk.to_dict()))
         for b in self._boxes.values():
-            self._store.put_entity("inventory_box", b.box_id, b.to_dict())
+            rows.append(("inventory_box", b.box_id, b.to_dict()))
         for t in self._tubes.values():
-            self._store.put_entity("inventory_tube", t.tube_id, t.to_dict())
+            rows.append(("inventory_tube", t.tube_id, t.to_dict()))
+        if rows:
+            with self._store.transaction():
+                self._store.put_entities_bulk(rows)
 
     def _auto_save(self) -> None:
         if self._storage_path and self._batch_autosave_depth == 0:
@@ -1414,20 +1422,33 @@ class InventoryService:
                     slot_lookup[(bid, slot_norm)] = tube_obj
                     staged_tubes.append(tube_obj)
 
-                with self._transaction():
+                bulk_rows: List[Tuple[str, str, Dict[str, Any]]] = []
+                for tube_obj in staged_tubes:
+                    tube_dict = tube_obj.to_dict()
+                    created_tubes.append(tube_dict)
+                    bulk_rows.append(("inventory_tube", tube_obj.tube_id, tube_dict))
+
+                audit_id = f"aud_{uuid.uuid4().hex[:16]}"
+                bulk_rows.append(
+                    (
+                        "inventory_audit_log",
+                        audit_id,
+                        {
+                            "audit_id": audit_id,
+                            "timestamp": now_iso,
+                            "actor": user_id,
+                            "action": "BATCH_UPSERT",
+                            "tube_id": "batch",
+                            "before_json": None,
+                            "after_json": {"inserted": inserted, "updated": updated},
+                            "metadata": {},
+                        },
+                    )
+                )
+                with store.transaction():
                     for tube_obj in staged_tubes:
                         self._tubes[tube_obj.tube_id] = tube_obj
-                        store.put_entity("inventory_tube", tube_obj.tube_id, tube_obj.to_dict())
-                        created_tubes.append(tube_obj.to_dict())
-
-                    self._record_inv_audit(
-                        store,
-                        action="BATCH_UPSERT",
-                        tube_id="batch",
-                        user_id=user_id,
-                        before=None,
-                        after={"inserted": inserted, "updated": updated},
-                    )
+                    store.put_entities_bulk(bulk_rows)
             finally:
                 self._batch_autosave_depth -= 1
             self._auto_save()
@@ -3133,33 +3154,27 @@ class InventoryService:
         """Reset internal inventory state."""
         with self._lock:
             store = self._sync_store()
-            for eid in list(self._rooms.keys()):
-                store.delete_entity("inventory_room", eid)
-            for eid in list(self._units.keys()):
-                store.delete_entity("inventory_unit", eid)
-            for eid in list(self._racks.keys()):
-                store.delete_entity("inventory_rack", eid)
-            for eid in list(self._boxes.keys()):
-                store.delete_entity("inventory_box", eid)
-            for eid in list(self._tubes.keys()):
-                store.delete_entity("inventory_tube", eid)
-            for et in ("inventory_tube_trash", "inventory_audit_log", "inventory_defrost_map", "inventory_pipette_undo", "inventory_profile"):
-                for rec in list(store.list_entities(et)):
-                    rid = (
-                        rec.get("tube_id")
-                        or rec.get("audit_id")
-                        or rec.get("undo_token")
-                        or (f"defrost_{rec['source_unit_id']}" if "source_unit_id" in rec else None)
-                        or ("active" if et == "inventory_profile" else None)
+            with store.transaction():
+                store.delete_entities_by_types(
+                    (
+                        "inventory_room",
+                        "inventory_unit",
+                        "inventory_rack",
+                        "inventory_box",
+                        "inventory_tube",
+                        "inventory_tube_trash",
+                        "inventory_audit_log",
+                        "inventory_defrost_map",
+                        "inventory_pipette_undo",
+                        "inventory_profile",
                     )
-                    if rid:
-                        store.delete_entity(et, str(rid))
-            self._rooms.clear()
-            self._units.clear()
-            self._racks.clear()
-            self._boxes.clear()
-            self._tubes.clear()
-            self._seed_standard_freezer_infrastructure()
+                )
+                self._rooms.clear()
+                self._units.clear()
+                self._racks.clear()
+                self._boxes.clear()
+                self._tubes.clear()
+                self._seed_standard_freezer_infrastructure()
 
 
 _global_inventory_service = InventoryService()

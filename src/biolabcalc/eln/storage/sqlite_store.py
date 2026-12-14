@@ -16,7 +16,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from ...profile import get_profile_dir
 
@@ -78,6 +78,11 @@ class SQLiteStore:
                 try:
                     conn.execute("PRAGMA busy_timeout = 5000;")
                     conn.execute("PRAGMA foreign_keys = ON;")
+                    sync_mode = os.environ.get("BIOLABCALC_SQLITE_SYNCHRONOUS", "NORMAL").strip().upper()
+                    if sync_mode not in ("OFF", "NORMAL", "FULL", "EXTRA"):
+                        sync_mode = "NORMAL"
+                    conn.execute(f"PRAGMA synchronous = {sync_mode};")
+                    conn.execute("PRAGMA temp_store = MEMORY;")
                     cur_mode = conn.execute("PRAGMA journal_mode;").fetchone()
                     if not cur_mode or str(cur_mode[0]).lower() != jmode.lower():
                         conn.execute(f"PRAGMA journal_mode = {jmode};")
@@ -98,8 +103,19 @@ class SQLiteStore:
             self._tx_depth += 1
             try:
                 if outermost:
-                    with conn:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE;")
+                    try:
                         yield conn
+                        if conn.in_transaction:
+                            conn.commit()
+                    except BaseException:
+                        if conn.in_transaction:
+                            try:
+                                conn.rollback()
+                            except sqlite3.Error:
+                                pass
+                        raise
                 else:
                     yield conn
             finally:
@@ -158,6 +174,57 @@ class SQLiteStore:
             else:
                 with conn:
                     conn.execute(sql, params)
+
+    def put_entities_bulk(self, rows: Sequence[Tuple[str, str, Dict[str, Any]]]) -> None:
+        """
+        Persist or update multiple entity records in a single SQLite executemany pass.
+
+        Args:
+            rows: Sequence of (entity_type, entity_id, data_dict) tuples.
+        """
+        if not rows:
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        params_list = [
+            (
+                str(entity_type),
+                str(entity_id),
+                json.dumps(data, ensure_ascii=False),
+                now_iso,
+                now_iso,
+            )
+            for entity_type, entity_id, data in rows
+        ]
+        sql = """
+            INSERT INTO entity_store (entity_type, entity_id, data_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                data_json = excluded.data_json,
+                updated_at = excluded.updated_at;
+        """
+        with self._lock:
+            if self._tx_depth > 0:
+                conn = self._get_connection()
+                conn.executemany(sql, params_list)
+            else:
+                with self.transaction() as conn:
+                    conn.executemany(sql, params_list)
+
+    def delete_entities_by_types(self, entity_types: Sequence[str]) -> int:
+        """Delete all entity rows matching any type in entity_types in one SQL statement."""
+        clean_types = [str(et) for et in entity_types if et]
+        if not clean_types:
+            return 0
+        placeholders = ", ".join("?" for _ in clean_types)
+        sql = f"DELETE FROM entity_store WHERE entity_type IN ({placeholders});"
+        with self._lock:
+            conn = self._get_connection()
+            if self._tx_depth > 0:
+                cur = conn.execute(sql, clean_types)
+                return int(cur.rowcount)
+            with self.transaction():
+                cur = conn.execute(sql, clean_types)
+                return int(cur.rowcount)
 
     def get_entity(self, entity_type: str, entity_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve a single entity by type and ID."""
