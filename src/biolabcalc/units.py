@@ -90,6 +90,11 @@ class UnitParser:
         "attomoles": 1e-9,
     }
 
+    FOLD_FACTORS = {
+        "x": 1.0,
+        "fold": 1.0,
+    }
+
     @staticmethod
     def _parse_raw(val: Union[str, float, int]) -> tuple[float, str]:
         if isinstance(val, (int, float)):
@@ -115,6 +120,48 @@ class UnitParser:
             raise ValueError(f"Unknown target volume unit '{target_unit}'.")
         val_in_ul = num * cls.VOLUME_FACTORS[unit]
         return round(val_in_ul / cls.VOLUME_FACTORS[t_unit], 12)
+
+    @classmethod
+    def extract_unit_label(cls, val: Union[str, float, int], default_unit: str = "") -> str:
+        """Return clean preserved unit label from a quantity string, or default_unit."""
+        if isinstance(val, (int, float)):
+            return default_unit
+        s = str(val).strip()
+        match = re.match(r"^\s*[+-]?[0-9]*\.?[0-9]+(?:[eE][+-]?[0-9]+)?\s*([a-zA-Z\u00B5\u03BC/%]+)?\s*$", s)
+        if not match or not match.group(1):
+            return default_unit
+        raw_u = match.group(1).replace("\u03BC", "µ")
+        if raw_u.lower() == "x":
+            return "X"
+        if raw_u.lower() == "ul":
+            return "µL"
+        if raw_u.lower() == "ml":
+            return "mL"
+        if raw_u.lower() == "l":
+            return "L"
+        if raw_u.lower() == "nl":
+            return "nL"
+        return raw_u
+
+    @classmethod
+    def parse_unit_quantity(
+        cls,
+        val: Union[str, float, int],
+        default_unit: str = "ul",
+        category: str = "volume",
+    ) -> float:
+        """Parse number or value+unit string and normalize to default_unit, rejecting unknown units."""
+        cat = category.lower()
+        if cat == "volume":
+            return cls.parse_volume(val, target_unit=default_unit)
+        if cat in ("concentration", "conc"):
+            num, unit = cls._parse_raw(val)
+            if unit in cls.FOLD_FACTORS and default_unit.lower() in cls.FOLD_FACTORS:
+                return num
+            return cls.parse_concentration(val, target_unit=default_unit)
+        if cat == "mass":
+            return cls.parse_mass(val, target_unit=default_unit)
+        raise ValueError(f"Unsupported UnitParser category: {category!r}")
 
     @classmethod
     def parse_concentration(cls, val: Union[str, float, int], target_unit: str = "mm") -> float:

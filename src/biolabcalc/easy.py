@@ -82,10 +82,24 @@ def dilute(
     if len(missing) != 1:
         raise ValueError(f"Exactly one parameter must be None to solve C1*V1 = C2*V2 (found {len(missing)} missing).")
 
-    # If strings with units are provided, normalize
-    # Parse concentrations to mM, volumes to uL
-    c1_num = UnitParser.parse_concentration(c1, "mm") if c1 is not None else None
-    c2_num = UnitParser.parse_concentration(c2, "mm") if c2 is not None else None
+    c1_unit_lbl = UnitParser.extract_unit_label(c1, "") if c1 is not None else ""
+    c2_unit_lbl = UnitParser.extract_unit_label(c2, "") if c2 is not None else ""
+    conc_unit = c1_unit_lbl or c2_unit_lbl
+    if not conc_unit:
+        conc_unit = "mg/mL" if ((c1 and "/" in str(c1)) or (c2 and "/" in str(c2))) else "mM"
+
+    v1_unit_lbl = UnitParser.extract_unit_label(v1, "") if v1 is not None else ""
+    v2_unit_lbl = UnitParser.extract_unit_label(v2, "") if v2 is not None else ""
+    vol_unit = v2_unit_lbl or v1_unit_lbl or "µL"
+
+    is_fold = (conc_unit.lower() in ("x", "fold"))
+    if is_fold:
+        c1_num = UnitParser._parse_raw(c1)[0] if c1 is not None else None
+        c2_num = UnitParser._parse_raw(c2)[0] if c2 is not None else None
+    else:
+        default_c_unit = "mg/ml" if conc_unit.lower() in UnitParser.MASS_CONC_FACTORS else "mm"
+        c1_num = UnitParser.parse_concentration(c1, default_c_unit) if c1 is not None else None
+        c2_num = UnitParser.parse_concentration(c2, default_c_unit) if c2 is not None else None
     v1_num = UnitParser.parse_volume(v1, "ul") if v1 is not None else None
     v2_num = UnitParser.parse_volume(v2, "ul") if v2 is not None else None
 
@@ -95,24 +109,30 @@ def dilute(
             raise ValueError(f"Dilution parameter '{param_name}' must be strictly positive (got {param_val}).")
 
     if c1_num is not None and c2_num is not None and c2_num > c1_num:
-        raise ValueError(f"Target concentration c2 ({c2_num} mM) cannot exceed stock concentration c1 ({c1_num} mM) in a dilution.")
+        raise ValueError(f"Target concentration c2 ({c2_num} {conc_unit}) cannot exceed stock concentration c1 ({c1_num} {conc_unit}) in a dilution.")
 
     if v1_num is not None and v2_num is not None and v1_num > v2_num:
         raise ValueError(f"Stock volume v1 ({v1_num} µL) cannot exceed final volume v2 ({v2_num} µL) in a dilution.")
 
     idx = missing[0]
     if idx == 0:  # solve c1 = (c2 * v2) / v1
-        res = (c2_num * v2_num) / v1_num
-        return {"c1": round(res, 4), "v1": v1_num, "c2": c2_num, "v2": v2_num, "diluent_needed": round(v2_num - v1_num, 4)}
+        res_map = {"c1": round((c2_num * v2_num) / v1_num, 4), "v1": v1_num, "c2": c2_num, "v2": v2_num, "diluent_needed": round(v2_num - v1_num, 4)}
     elif idx == 1:  # solve v1 = (c2 * v2) / c1
-        res = (c2_num * v2_num) / c1_num
-        return {"c1": c1_num, "v1": round(res, 4), "c2": c2_num, "v2": v2_num, "diluent_needed": round(v2_num - res, 4)}
+        v1_calc = (c2_num * v2_num) / c1_num
+        res_map = {"c1": c1_num, "v1": round(v1_calc, 4), "c2": c2_num, "v2": v2_num, "diluent_needed": round(v2_num - v1_calc, 4)}
     elif idx == 2:  # solve c2 = (c1 * v1) / v2
-        res = (c1_num * v1_num) / v2_num
-        return {"c1": c1_num, "v1": v1_num, "c2": round(res, 4), "v2": v2_num, "diluent_needed": round(v2_num - v1_num, 4)}
+        res_map = {"c1": c1_num, "v1": v1_num, "c2": round((c1_num * v1_num) / v2_num, 4), "v2": v2_num, "diluent_needed": round(v2_num - v1_num, 4)}
     else:  # solve v2 = (c1 * v1) / c2
-        res = (c1_num * v1_num) / c2_num
-        return {"c1": c1_num, "v1": v1_num, "c2": c2_num, "v2": round(res, 4), "diluent_needed": round(res - v1_num, 4)}
+        v2_calc = (c1_num * v1_num) / c2_num
+        res_map = {"c1": c1_num, "v1": v1_num, "c2": c2_num, "v2": round(v2_calc, 4), "diluent_needed": round(v2_calc - v1_num, 4)}
+
+    v_factor = UnitParser.VOLUME_FACTORS.get(vol_unit.replace("µ", "µ").lower(), 1.0)
+    res_map["conc_unit"] = conc_unit
+    res_map["vol_unit"] = vol_unit
+    res_map["v1_in_unit"] = round(res_map["v1"] / v_factor, 6)
+    res_map["v2_in_unit"] = round(res_map["v2"] / v_factor, 6)
+    res_map["diluent_in_unit"] = round(res_map["diluent_needed"] / v_factor, 6)
+    return res_map
 
 
 def ntp_mix(

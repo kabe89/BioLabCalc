@@ -8,7 +8,7 @@
 [![Conda Environment](https://img.shields.io/badge/conda-environment.yml-green.svg)](environment.yml)
 [![Security: CodeQL](https://img.shields.io/badge/security-CodeQL%20passed-success.svg)](https://github.com/kabe89/BioLabCalc/security)
 [![Wiki: 24 Guides](https://img.shields.io/badge/wiki-24%20guides-blue.svg)](https://github.com/kabe89/BioLabCalc/wiki)
-[![Tests](https://img.shields.io/badge/tests-1138%20passed-brightgreen.svg)](#-running-tests)
+[![Tests](https://img.shields.io/badge/tests-1145%20passed-brightgreen.svg)](#-running-tests)
 [![PyPI Downloads](https://img.shields.io/pypi/dm/biolabcalc.svg)](https://pypi.org/project/biolabcalc/)
 [![Total Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/clones.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
 [![Unique Cloners](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/kabe89/BioLabCalc/traffic-data/badges/unique_cloners.json)](https://github.com/kabe89/BioLabCalc/tree/traffic-data)
@@ -220,6 +220,23 @@ python run.py setup --shared-dir "Z:\BioLabCalc_Data" --role client --non-intera
 
 ## ⚡ Quick Start
 
+### 🎓 First-Week Undergrad Quick-Start Cheat Sheet
+
+New to the bench or CLI? Start with these 8 everyday commands — **safe by default** (`--dry-run` previews edits, `--read-only` blocks writes, `--conflict skip` prevents accidental overwrites, and `tube undo` reverses your last mistake):
+
+| Goal | Safe Beginner Command | Notes |
+| :--- | :--- | :--- |
+| **Interactive Guide** | `biolabcalc start` (or bare `biolabcalc`) | Opens the Quick-Start Menu & task launcher |
+| **Make a Dilution (`X` or molar)** | `biolabcalc dilute -c1 "10X" -c2 "1X" -v2 "25 uL"` | Preserves input units (`X`, `mM`, `µL`, `mL`) |
+| **Scale a Buffer with Units** | `biolabcalc buffer -b 10X_PBS -v "500 mL"` | Accepts `"0.5 L"`, `"500 mL"`, `"250 uL"` |
+| **Log a Tube Safely** | `biolabcalc tube quick-log` (or `tube add --create-box ...`) | Asks `[y/N]` before creating new boxes |
+| **Preview Any Change (`--dry-run`)** | `biolabcalc tube consume --tube-id T1 --amount "10 uL" --dry-run` | Simulates the edit with zero disk/DB writes |
+| **Withdraw Stock & Record F/T** | `biolabcalc tube consume --tube-id T1 --amount "10 uL"` | Supports `nL`, `uL`, `mL`, `L` units |
+| **Find Samples / Enzymes / Buffers** | `biolabcalc search "T7 RNA Polymerase"` | Positional or `--query` search across lab |
+| **Undo Your Last Edit** | `biolabcalc tube undo --yes` | Restores `consume`, `move`, `add`, or `seq delete` |
+
+---
+
 ### ⏱️ 5-Minute Benchtop Cookbook
 
 | Daily Laboratory Task | CLI Command / Python Code | Expected Output / Result |
@@ -228,7 +245,7 @@ python run.py setup --shared-dir "Z:\BioLabCalc_Data" --role client --non-intera
 | **Reverse Complement Sequence** | `biolabcalc rc -s "ATGCGTACGTTAGC"` | `GCTAACGTACGCAT` |
 | **Translate DNA to Protein** | `biolabcalc translate -s "ATGGCCATTGTAATGGGCCGCTGA"` | `MAIVMGR*` |
 | **Batch CSV Sequence Processing** | `biolabcalc batch-csv -i samples.csv -c Sequence -o out.csv` | Batch calculates MW, Tm, GC%, and RC |
-| **Neutralize 100 mM NTPs (pH 7.5)** | `biolabcalc ntp-ph -v 4.0 -c 100 -V 16 -C 25 -f disodium_salt` | Add 108.5 µL 5 M NaOH, QS to 16 mL |
+| **Neutralize 100 mM NTPs (pH 7.5)** | `biolabcalc ntp-ph -v 4.0 -c 100 -v2 16 -C 25 -f disodium_salt` | Add 108.5 µL 5 M NaOH, QS to 16 mL |
 | **Scale 10X PBS Recipe (500 mL)** | `biolabcalc buffer -b 10X_PBS -v 500` | 40.0 g NaCl, 1.0 g KCl, 7.2 g Na2HPO4, 1.2 g KH2PO4 |
 | **Plan EcoRI + BamHI Digest** | `biolabcalc digest -m 1.0 -v 50 -e1 EcoRI -e2 BamHI -c 200` | 5 µL 10X rCutSmart, 5 µL DNA, 1 µL each enzyme |
 | **Check Overhang Compatibility** | `python -c "import biolabcalc as blc; print(blc.are_overhangs_compatible('BamHI', 'BglII'))"` | Compatible cohesive ends (`GATC`) |
@@ -839,10 +856,10 @@ pytest tests/
 ```
 
 ```text
-======================= 1138 passed, 6 skipped in 3.35s =======================
+======================= 1145 passed, 6 skipped in 3.35s =======================
 ```
 
-All 1138 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
+All 1145 automated test items execute cleanly across Python 3.8–3.15 with 100% mathematical accuracy.
 
 ```bash
 # Run Git Security & PII Compliance Audit

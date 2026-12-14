@@ -184,6 +184,8 @@ VALID_CONCENTRATION_UNITS: Tuple[str, ...] = (
 
 VALID_VOLUME_UNITS: Tuple[str, ...] = ("uL", "mL", "L")
 
+DEFAULT_FREEZER_NAME: str = "-80°C Cryo Vault"
+
 VALID_TUBE_TYPES: Tuple[str, ...] = (
     "",
     "0.2 mL PCR",

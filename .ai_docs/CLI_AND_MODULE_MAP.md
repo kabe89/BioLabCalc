@@ -1,6 +1,6 @@
 # CLI Subcommands & Core Module Map
 
-BioLabCalc provides 68 CLI subcommands and 63 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
+BioLabCalc provides 69 CLI subcommands and 63 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
 
 ---
 
@@ -69,6 +69,7 @@ BioLabCalc provides 68 CLI subcommands and 63 core computational modules. This d
 | `search` | `biolabcalc.lab_search` | `handle_search` | `search_lab_inventory` |
 | `seq` | `biolabcalc.sequence_store` | `handle_seq` | `save_sequence, get_sequence, list_sequences, delete_sequence` |
 | `setup` | `biolabcalc.setup_wizard` | `handle_setup` | `run_setup_wizard` |
+| `start` | `biolabcalc.cli` | `handle_start` | `print_quick_start_menu, handle_start` |
 | `stats-qc` | `biolabcalc.stats_qc` | `handle_stats_qc` | `welch_t_test, mann_whitney_u, calculate_assay_qc, grubbs_outlier_test` |
 | `translate` | `biolabcalc.seq_utils` | `handle_translate` | `translate_dna` |
 | `tube` | `biolabcalc.tube_inventory / excel_extension` | `handle_tube` | `TubeInventory, TubeRecord, generate_box_logging_sheet, quick-log, alerts` |

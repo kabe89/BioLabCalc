@@ -257,12 +257,16 @@ def run_wizard():
 
     if choice == "1":
         print("\n--- Dilution Calculator (C1*V1 = C2*V2) ---")
-        c1 = input("Enter Stock Conc C1 (e.g. '100 mM'): ").strip()
-        c2 = input("Enter Target Conc C2 (e.g. '25 mM'): ").strip()
-        v2 = input("Enter Target Volume V2 (e.g. '16 mL'): ").strip()
+        c1 = input("Enter Stock Conc C1 (e.g. '100 mM', '10X'): ").strip()
+        c2 = input("Enter Target Conc C2 (e.g. '25 mM', '1X'): ").strip()
+        v2 = input("Enter Target Volume V2 (e.g. '16 mL', '25 uL'): ").strip()
         res = dilute(c1=c1, c2=c2, v2=v2)
-        conc_unit = "mg/mL" if ("/" in c1 or "/" in c2) else "mM"
-        print(f"\n--> Take {res['v1'] / 1000.0:.3f} mL of stock and add {res['diluent_needed'] / 1000.0:.3f} mL diluent to reach {res['c2']} {conc_unit} in {v2}.")
+        conc_unit = res.get("conc_unit") or ("mg/mL" if ("/" in c1 or "/" in c2) else "mM")
+        vol_unit = res.get("vol_unit", "mL")
+        if vol_unit in ("µL", "uL", "nL"):
+            print(f"\n--> Take {res['v1']:,.2f} µL of stock and add {res['diluent_needed']:,.2f} µL diluent to reach {res['c2']} {conc_unit} in {v2}.")
+        else:
+            print(f"\n--> Take {res['v1'] / 1000.0:.3f} mL of stock and add {res['diluent_needed'] / 1000.0:.3f} mL diluent to reach {res['c2']} {conc_unit} in {v2}.")
 
     elif choice == "2":
         print("\n--- 25 mM NTP Solution Preparation & pH Adjustment ---")
@@ -418,11 +422,10 @@ def run_wizard():
 
 def handle_dilute(args: argparse.Namespace) -> None:
     res = dilute(c1=args.c1, v1=args.v1, c2=args.c2, v2=args.v2)
-    conc_unit = "mM"
-    for val in (args.c1, args.c2):
-        if val and "/" in str(val):
-            conc_unit = "mg/mL"
-            break
+    conc_unit = res.get("conc_unit") or (
+        "mg/mL" if any(val and "/" in str(val) for val in (args.c1, args.c2)) else "mM"
+    )
+    vol_unit = res.get("vol_unit", "mL")
     if getattr(args, "json", False):
         _dump_json(res, getattr(args, "compact", False))
         return
@@ -431,16 +434,79 @@ def handle_dilute(args: argparse.Namespace) -> None:
         print("DILUTION CALCULATOR (C1 * V1 = C2 * V2)")
         print("=" * 65)
     print(f"Stock Concentration (C1):    {res['c1']} {conc_unit}")
-    print(f"Stock Volume to Add (V1):     {res['v1'] / 1000.0:.3f} mL ({res['v1']:,.1f} µL)")
-    print(f"Target Concentration (C2):   {res['c2']} {conc_unit}")
-    print(f"Final Total Volume (V2):      {res['v2'] / 1000.0:.3f} mL ({res['v2']:,.1f} µL)")
-    print(f"Diluent Volume Needed:        {res['diluent_needed'] / 1000.0:.3f} mL ({res['diluent_needed']:,.1f} µL)")
+    if vol_unit in ("µL", "uL", "nL"):
+        print(f"Stock Volume to Add (V1):     {res['v1']:,.2f} µL ({res['v1'] / 1000.0:.4f} mL)")
+        print(f"Target Concentration (C2):   {res['c2']} {conc_unit}")
+        print(f"Final Total Volume (V2):      {res['v2']:,.2f} µL ({res['v2'] / 1000.0:.4f} mL)")
+        print(f"Diluent Volume Needed:        {res['diluent_needed']:,.2f} µL ({res['diluent_needed'] / 1000.0:.4f} mL)")
+    else:
+        print(f"Stock Volume to Add (V1):     {res['v1'] / 1000.0:.3f} mL ({res['v1']:,.1f} µL)")
+        print(f"Target Concentration (C2):   {res['c2']} {conc_unit}")
+        print(f"Final Total Volume (V2):      {res['v2'] / 1000.0:.3f} mL ({res['v2']:,.1f} µL)")
+        print(f"Diluent Volume Needed:        {res['diluent_needed'] / 1000.0:.3f} mL ({res['diluent_needed']:,.1f} µL)")
     if not getattr(args, "quiet", False):
         print("=" * 65)
 
 
 def handle_wizard(args: argparse.Namespace) -> None:
     run_wizard()
+
+
+def print_quick_start_menu() -> None:
+    """Display beginner-friendly Quick-Start Menu when `biolabcalc` runs with no arguments."""
+    print("=" * 72)
+    print(f"  BioLabCalc v{__version__} — Beginner Bench & Inventory Quick-Start")
+    print("=" * 72)
+    print("  Top Daily Commands:")
+    print("    biolabcalc start                          Interactive onboarding guide")
+    print("    biolabcalc dilute -c1 '10X' -c2 '1X' -v2 '25 uL'   C1*V1=C2*V2 dilution")
+    print("    biolabcalc buffer -b 10X_PBS -v 500mL     Scale buffer recipe")
+    print("    biolabcalc nanodrop -u 4 -v '500 uL' -t rna  NanoDrop standard prep")
+    print("    biolabcalc tube quick-log                 Log a reagent/sample tube")
+    print("    biolabcalc tube list                      View your freezer boxes")
+    print("    biolabcalc search 'T7 polymerase'         Find tubes, buffers & seqs")
+    print("    biolabcalc tube undo --yes                Undo your last inventory edit")
+    print("")
+    print("  Tip: Add --dry-run to preview any inventory change safely, or --read-only")
+    print("       Run `biolabcalc --help` for the full categorized command reference.")
+    print("=" * 72)
+
+
+def handle_start(args: argparse.Namespace) -> None:
+    """Interactive beginner walkthrough for BioLabCalc."""
+    tasks = [
+        {"id": "1", "title": "Dilution calculation (C1*V1 = C2*V2)", "example": "biolabcalc dilute -c1 '10X' -c2 '1X' -v2 '25 uL'"},
+        {"id": "2", "title": "Buffer preparation recipe", "example": "biolabcalc buffer -b 10X_PBS -v '500 mL'"},
+        {"id": "3", "title": "NanoDrop / molarity prep", "example": "biolabcalc nanodrop -u 4 -v '500 uL' -t rna"},
+        {"id": "4", "title": "Quick-log a sample into freezer inventory", "example": "biolabcalc tube quick-log"},
+        {"id": "5", "title": "Search freezer inventory & registry", "example": "biolabcalc search 'T7 RNA Polymerase'"},
+        {"id": "6", "title": "Launch local ELN web interface", "example": "biolabcalc eln --port 8080"},
+    ]
+    if getattr(args, "json", False):
+        _dump_json({"status": "success", "version": __version__, "quick_start_tasks": tasks}, getattr(args, "compact", False))
+        return
+    print_quick_start_menu()
+    if getattr(args, "non_interactive", False) or not sys.stdin.isatty():
+        print("\nQuick-Start Tasks:")
+        for t in tasks:
+            print(f"  [{t['id']}] {t['title']}: {t['example']}")
+        return
+    try:
+        sel = input("\nPick a task [1-6] to preview (or Enter to exit): ").strip()
+    except EOFError:
+        return
+    matched = [t for t in tasks if t["id"] == sel]
+    if matched:
+        t = matched[0]
+        print(f"\nRun this command at your bench:\n  {t['example']}")
+        if t["id"] == "1":
+            ans = input("Run interactive dilution calculator now? [y/N]: ").strip().lower()
+            if ans in ("y", "yes"):
+                c1 = input("Stock conc C1 (e.g. '10X'): ").strip()
+                c2 = input("Target conc C2 (e.g. '1X'): ").strip()
+                v2 = input("Final vol V2 (e.g. '25 uL'): ").strip()
+                res = dilute(c1=c1, c2=c2, v2=v2)
+                print(f"Result: Take {res['v1']:,.2f} uL stock + {res['diluent_needed']:,.2f} uL diluent.")
 
 
 def handle_mw(args: argparse.Namespace) -> None:
@@ -2037,13 +2103,48 @@ def handle_seq(args: argparse.Namespace) -> None:
         if not target_id:
             print("Error: biolabcalc seq delete requires sequence identifier via -n/--name or -i/--id.", file=sys.stderr)
             sys.exit(1)
+        store_path = getattr(args, "file_path", None)
+        prev_rec = None
         try:
-            ok = delete_sequence(target_id, filepath=getattr(args, "file_path", None))
+            prev_rec = get_sequence(target_id, filepath=store_path)
         except Exception:
             import tempfile
             fallback = os.path.join(tempfile.gettempdir(), ".biolabcalc", "sequences.json")
+            try:
+                prev_rec = get_sequence(target_id, filepath=fallback)
+                store_path = fallback
+            except Exception:
+                prev_rec = None
+        if getattr(args, "dry_run", False):
+            if prev_rec is not None:
+                print(f"[DRY-RUN] Would delete sequence '{target_id}'.")
+            else:
+                print(f"[DRY-RUN] Sequence '{target_id}' not found.")
+            return
+        try:
+            ok = delete_sequence(target_id, filepath=store_path)
+        except Exception:
+            import tempfile
+            fallback = os.path.join(tempfile.gettempdir(), ".biolabcalc", "sequences.json")
+            store_path = fallback
             ok = delete_sequence(target_id, filepath=fallback)
         if ok:
+            if prev_rec is not None:
+                from .tube_usability import append_audit_event
+
+                audit_path = None
+                if not os.environ.get("BIOLABCALC_AUDIT_LOG") and store_path:
+                    audit_path = os.path.join(os.path.dirname(os.path.abspath(store_path)), "inventory_audit.jsonl")
+                append_audit_event(
+                    action="seq_delete",
+                    tube_id=prev_rec.id,
+                    sample_name=prev_rec.name,
+                    details={
+                        "previous_state": dataclasses.asdict(prev_rec),
+                        "seq_store_path": os.path.abspath(store_path) if store_path else None,
+                    },
+                    audit_path=audit_path,
+                )
             print(f"Deleted sequence '{target_id}' successfully.")
         else:
             print(f"Sequence '{target_id}' not found.")
@@ -3060,6 +3161,7 @@ def handle_proteomics_digest(args: argparse.Namespace) -> None:
 
 
 COMMAND_DISPATCH: Dict[str, Callable[[argparse.Namespace], None]] = {
+    "start": handle_start,
     "mouse": handle_mouse,
     "pcr-protocol": handle_pcr_protocol,
     "sds-page": handle_sds_page,
@@ -3166,30 +3268,158 @@ class _BioLabArgumentParser(argparse.ArgumentParser):
             i += 1
         return super().parse_known_args(normalized, namespace=namespace)
 
+def _unit_arg(category: str, default_unit: str) -> Callable[[str], float]:
+    """Return an argparse `type=` converter that parses unit-aware quantities via UnitParser."""
+    def _convert(raw: str) -> float:
+        from .units import UnitParser
+
+        return UnitParser.parse_unit_quantity(raw, default_unit=default_unit, category=category)
+
+    _convert.__name__ = f"{category}_{default_unit}"
+    return _convert
+
+
+_HELP_CATEGORY_GROUPS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    (
+        "Beginner & Wet-Bench Calculations",
+        ("start", "wizard", "dilute", "convert", "buffer", "ntp-ph", "hepes", "precipitate", "pci", "nanodrop", "mw", "protein", "fluo"),
+    ),
+    (
+        "Freezer & Tube Inventory",
+        ("tube", "registry", "user", "search"),
+    ),
+    (
+        "Molecular Biology, Cloning & Gels",
+        ("pcr", "pcr-opt", "pcr-protocol", "ivt", "ivt-time", "primers", "digest", "ligate", "gibson", "golden-gate", "gel", "sds-page", "annotate-gel", "interactive-gel", "scn", "seq", "rc", "translate", "plasmid", "clone-gene", "interactive-plasmid", "aptamer", "purity", "ecoli"),
+    ),
+    (
+        "Assays, Statistics & Proteomics",
+        ("plate", "elisa", "dose-response", "viability", "kinetics", "qpcr", "densitometry", "stats-qc", "ngs-molarity", "ngs-pool", "lamp", "rpa-check", "proteomics-digest", "protein-recommend", "western", "cell-count", "cell-seed", "mouse"),
+    ),
+    (
+        "Reports, ELN & System Utilities",
+        ("report", "eln", "print-protocol", "excel-template", "batch-excel", "batch-csv", "diagnostics", "setup", "portable"),
+    ),
+)
+
+
+class _BioLabArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass with difflib command/flag suggestions and dash-prefixed string values."""
+
+    def parse_known_args(self, args=None, namespace=None):  # type: ignore[override]
+        raw_args = list(sys.argv[1:] if args is None else args)
+        normalized: list[str] = []
+        i = 0
+        while i < len(raw_args):
+            tok = raw_args[i]
+            if (
+                tok in _DASH_VALUE_FLAGS
+                and i + 1 < len(raw_args)
+                and isinstance(raw_args[i + 1], str)
+                and re.match(r"^-\d", raw_args[i + 1])
+            ):
+                normalized.append(f"{tok}={raw_args[i + 1]}")
+                i += 2
+                continue
+            normalized.append(tok)
+            i += 1
+        return super().parse_known_args(normalized, namespace=namespace)
+
     def error(self, message: str) -> None:
         m = re.search(r"invalid choice:\s*'([^']+)'", message)
         if m:
             bad_cmd = m.group(1)
-            matches = difflib.get_close_matches(bad_cmd, sorted(COMMAND_DISPATCH.keys()), n=3, cutoff=0.45)
+            candidates = sorted(COMMAND_DISPATCH.keys())
+            for act in self._actions:
+                if isinstance(act, argparse._SubParsersAction) and act.choices:
+                    candidates = sorted(act.choices.keys())
+                    break
+            matches = difflib.get_close_matches(bad_cmd, candidates, n=3, cutoff=0.45)
             if matches:
                 message = f"{message}\nDid you mean: {', '.join(matches)}?"
+        m_flag = re.search(r"unrecognized arguments:\s*([^\n]+)", message)
+        if m_flag:
+            bad_tokens = [tok.split("=", 1)[0] for tok in m_flag.group(1).split() if tok.startswith("-")]
+            known_flags = sorted({opt for act in self._actions for opt in act.option_strings})
+            hints = []
+            for tok in bad_tokens:
+                fmatches = difflib.get_close_matches(tok, known_flags, n=3, cutoff=0.45)
+                if fmatches:
+                    hints.append(f"{tok} -> Did you mean: {', '.join(fmatches)}?")
+            if hints:
+                message = f"{message}\n" + "\n".join(hints)
         super().error(message)
+
+
+class _RootBioLabArgumentParser(_BioLabArgumentParser):
+    """Root ArgumentParser rendering grouped subcommand categories in --help."""
+
+    def format_help(self) -> str:
+        base_help = super().format_help()
+        choices: Dict[str, Any] = {}
+        help_map: Dict[str, str] = {}
+        for act in self._actions:
+            if isinstance(act, argparse._SubParsersAction):
+                choices = dict(act.choices)
+                for choice_act in getattr(act, "_choices_actions", ()):
+                    help_map[choice_act.dest] = choice_act.help or ""
+                break
+        if not choices:
+            return base_help
+        lines = [
+            f"usage: {self.prog} [-h] [-V] [-q] [--dry-run] [--read-only] <command> ...",
+            "",
+            self.description or "",
+            "",
+            "Categorized Commands (run `biolabcalc start` for an interactive guide):",
+        ]
+        seen = set()
+        for group_name, cmds in _HELP_CATEGORY_GROUPS:
+            present = [c for c in cmds if c in choices]
+            if not present:
+                continue
+            lines.append(f"\n  {group_name}:")
+            for cmd in present:
+                seen.add(cmd)
+                desc = help_map.get(cmd, "")
+                lines.append(f"    {cmd:<22s} {desc}")
+        remaining = sorted(c for c in choices if c not in seen)
+        if remaining:
+            lines.append("\n  Other Commands:")
+            for cmd in remaining:
+                lines.append(f"    {cmd:<22s} {help_map.get(cmd, '')}")
+        lines.append("\noptions:")
+        lines.append("  -h, --help            show this help message and exit")
+        lines.append("  -V, --version         show program's version number and exit")
+        lines.append("  -q, --quiet           Suppress header banners and decorative bars")
+        lines.append("  --dry-run             Preview mutating operations without writing to disk or databases")
+        lines.append("  --read-only           Block all mutating operations and fail safely")
+        return "\n".join(lines) + "\n"
 
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-q", "--quiet", action="store_true", default=argparse.SUPPRESS, help="Suppress header banners and decorative bars")
+    common.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="Preview mutating actions without modifying files or databases")
+    common.add_argument("--read-only", action="store_true", default=argparse.SUPPRESS, help="Enforce read-only mode (block mutating actions cleanly)")
     common.add_argument("--log-report", default=None, metavar="FILE", help="Append calculation results to a persistent LabReport file (.md, .json, .csv, .xlsx)")
     common.add_argument("--sample", default=None, metavar="ID", help="Sample identifier for --log-report (defaults to 'Sample-1')")
 
-    parser = _BioLabArgumentParser(
+    parser = _RootBioLabArgumentParser(
         prog="biolabcalc",
         description="BioLabCalc: Multifaceted molecular biology stoichiometry, PCR, IVT, protein yield, fluorophore mods, gel ladders, and E. coli growth.",
     )
     parser.add_argument("-V", "--version", action="version", version=f"biolabcalc {__version__}")
     parser.add_argument("-q", "--quiet", action="store_true", default=False, help="Suppress header banners and decorative bars")
+    parser.add_argument("--dry-run", action="store_true", default=False, help="Preview mutating actions without modifying files or databases")
+    parser.add_argument("--read-only", action="store_true", default=False, help="Enforce read-only mode (block mutating actions cleanly)")
 
-    subparsers = parser.add_subparsers(dest="command", help="Available commands")
+    subparsers = parser.add_subparsers(dest="command", parser_class=_BioLabArgumentParser, help="Available commands")
+
+    p_start = subparsers.add_parser("start", parents=[common], help="Beginner interactive quick-start guide and common task launcher")
+    p_start.add_argument("--non-interactive", action="store_true", help="Print quick-start menu without prompting")
+    p_start.add_argument("--json", action="store_true", help="Output structured JSON")
+    p_start.add_argument("--compact", action="store_true", help="Compact JSON")
 
     # 0. dilute
     p_dil = subparsers.add_parser("dilute", parents=[common], help="Solve C1*V1 = C2*V2 dilution calculation (e.g. -c1 '100 mM' -c2 '25 mM' -v2 '16 mL')")
@@ -3273,8 +3503,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 7. nanodrop
     p_nano = subparsers.add_parser("nanodrop", parents=[common], help="Prepare standardized solutions (e.g. 4uM ssRNA at 500uL) and predict NanoDrop readings")
-    p_nano.add_argument("-u", "-m", "--molarity-um", dest="molarity_um", type=float, required=True, help="Target molarity in µM (e.g. 4.0)")
-    p_nano.add_argument("-v", "--volume-ul", type=float, required=True, help="Target volume in µL (e.g. 500.0)")
+    p_nano.add_argument("-u", "-m", "--molarity-um", dest="molarity_um", type=_unit_arg("concentration", "um"), required=True, help="Target molarity in µM (e.g. '4.0' or '4000 nM')")
+    p_nano.add_argument("-v", "--volume-ul", type=_unit_arg("volume", "ul"), required=True, help="Target volume in µL (e.g. '500.0', '500 uL', '0.5 mL')")
     p_nano.add_argument("-t", "--type", default="rna", choices=["rna", "dna", "ssdna", "dsdna", "protein"], help="Biomolecule type")
     p_nano.add_argument("-s", "--sequence", default=None, help="Sequence (optional)")
     p_nano.add_argument("-l", "--length", dest="length", type=int, default=100, help="Length in nt/bp (used if sequence omitted)")
@@ -3362,9 +3592,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 15. digest
     p_dig = subparsers.add_parser("digest", parents=[common], help="Plan restriction enzyme digestion with buffer compatibility and pipetting volumes")
-    p_dig.add_argument("-m", "--dna-ug", type=float, default=None, help="DNA mass in µg")
-    p_dig.add_argument("-c", "--dna-conc", type=float, default=None, help="DNA stock concentration in ng/µL")
-    p_dig.add_argument("-v", "--volume", type=float, default=50.0, help="Total reaction volume in µL (default: 50)")
+    p_dig.add_argument("-m", "--dna-ug", type=_unit_arg("mass", "ug"), default=None, help="DNA mass in µg (e.g. '1.0', '1000 ng')")
+    p_dig.add_argument("-c", "--dna-conc", type=_unit_arg("concentration", "ng/ul"), default=None, help="DNA stock concentration in ng/µL (e.g. '250', '0.25 mg/mL')")
+    p_dig.add_argument("-v", "--volume", type=_unit_arg("volume", "ul"), default=50.0, help="Total reaction volume in µL (default: 50, e.g. '50 uL')")
     p_dig.add_argument("-e1", "--enzyme-1", default="EcoRI", help="First restriction enzyme (e.g. EcoRI, BamHI, HindIII)")
     p_dig.add_argument("-e2", "--enzyme-2", default=None, help="Second restriction enzyme for double digest (optional)")
     p_dig.add_argument("-s", "--sequence", default=None, help="DNA nucleotide sequence for in-silico restriction digest")
@@ -3376,9 +3606,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_lig = subparsers.add_parser("ligate", parents=[common], help="Calculate DNA ligation insert mass and reaction setup")
     p_lig.add_argument("--vec-bp", type=int, required=True, help="Vector length in bp")
     p_lig.add_argument("--ins-bp", type=int, required=True, help="Insert length in bp")
-    p_lig.add_argument("--vec-ng", type=float, default=50.0, help="Vector mass in ng (default: 50)")
+    p_lig.add_argument("--vec-ng", type=_unit_arg("mass", "ng"), default=50.0, help="Vector mass in ng (default: 50)")
     p_lig.add_argument("-r", "--ratio", type=float, default=3.0, help="Molar ratio insert:vector (default: 3.0)")
-    p_lig.add_argument("-v", "--volume", type=float, default=20.0, help="Reaction volume in µL")
+    p_lig.add_argument("-v", "--volume", type=_unit_arg("volume", "ul"), default=20.0, help="Reaction volume in µL")
 
     # 17. gibson
     p_gib = subparsers.add_parser("gibson", parents=[common], help="Calculate Gibson Assembly / NEBuilder HiFi reaction setup")
@@ -3390,7 +3620,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 18. buffer
     p_buf = subparsers.add_parser("buffer", parents=[common], help="Calculate chemical masses and recipe for laboratory buffers")
     p_buf.add_argument("-b", "--buffer", default=None, help="Buffer name (e.g. 50X_TAE, 10X_PBS, 10X_HEPES_IVT, or custom buffer)")
-    p_buf.add_argument("-v", "--volume-ml", type=float, default=1000.0, help="Target volume in mL (default: 1000)")
+    p_buf.add_argument("-v", "--volume-ml", type=_unit_arg("volume", "ml"), default=1000.0, help="Target volume in mL (default: 1000, e.g. '500 mL', '1 L')")
     p_buf.add_argument("--custom", action="store_true", help="Launch interactive custom buffer builder")
     p_buf.add_argument("--list", action="store_true", help="List all standard and custom buffers in the catalog")
     p_buf.add_argument("--list-custom", action="store_true", help="List custom buffers saved on disk")
@@ -3404,7 +3634,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 19. precipitate
     p_prec = subparsers.add_parser("precipitate", parents=[common], help="Calculate ethanol/isopropanol nucleic acid precipitation recipe")
-    p_prec.add_argument("-v", "--volume-ul", type=float, required=True, help="Sample volume in µL")
+    p_prec.add_argument("-v", "--volume-ul", type=_unit_arg("volume", "ul"), required=True, help="Sample volume in µL (e.g. '100', '100 uL', '0.1 mL')")
     p_prec.add_argument("-t", "--type", default="dna", choices=["dna", "rna"], help="Nucleic acid type")
     p_prec.add_argument("-a", "--alcohol", default="ethanol", choices=["ethanol", "isopropanol"], help="Alcohol type")
     p_prec.add_argument("-s", "--salt", default="naoac", choices=["naoac", "nh4oac", "licl", "nacl"], help="Salt type (naoac, nh4oac, licl, nacl)")
@@ -3413,10 +3643,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 20. ntp-ph
     p_ntp = subparsers.add_parser("ntp-ph", parents=[common], help="Calculate NaOH requirement and protocol for NTP pH adjustment")
-    p_ntp.add_argument("-v", "-v1", "--initial-vol", dest="initial_vol", type=float, default=4.0, help="Initial stock volume in mL (default: 4.0)")
-    p_ntp.add_argument("-c", "-c1", "--initial-conc", dest="initial_conc", type=float, default=100.0, help="Initial stock concentration in mM (default: 100.0)")
-    p_ntp.add_argument("-V", "-v2", "--target-vol", dest="target_vol", type=float, default=16.0, help="Target final volume in mL (default: 16.0)")
-    p_ntp.add_argument("-C", "-c2", "--target-conc", dest="target_conc", type=float, default=25.0, help="Target final concentration in mM (default: 25.0)")
+    p_ntp.add_argument("-v", "-v1", "--initial-vol", dest="initial_vol", type=_unit_arg("volume", "ml"), default=4.0, help="Initial stock volume in mL (default: 4.0)")
+    p_ntp.add_argument("-c", "-c1", "--initial-conc", dest="initial_conc", type=_unit_arg("concentration", "mm"), default=100.0, help="Initial stock concentration in mM (default: 100.0)")
+    p_ntp.add_argument("-v2", "--target-vol", dest="target_vol", type=_unit_arg("volume", "ml"), default=16.0, help="Target final volume in mL (default: 16.0)")
+    p_ntp.add_argument("-C", "-c2", "--target-conc", dest="target_conc", type=_unit_arg("concentration", "mm"), default=25.0, help="Target final concentration in mM (default: 25.0)")
     p_ntp.add_argument("-p", "--target-ph", "--ph", dest="target_ph", type=float, default=7.5, help="Target pH (default: 7.5)")
     p_ntp.add_argument("-f", "--form", "--starting-form", dest="form", default="disodium_salt", choices=["disodium_salt", "pre_neutralized", "free_acid"], help="Starting stock chemical form")
     p_ntp.add_argument("-s", "--species", default="equimolar_mix", choices=["equimolar_mix", "ATP", "CTP", "GTP", "UTP"], help="NTP species")
@@ -3439,7 +3669,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 26. pci
     p_pci = subparsers.add_parser("pci", parents=[common], help="Calculate Phenol:Chloroform:Isoamyl alcohol extraction volumes and protocol")
-    p_pci.add_argument("-v", "--volume", type=float, required=True, help="Aqueous sample volume in µL")
+    p_pci.add_argument("-v", "--volume", type=_unit_arg("volume", "ul"), required=True, help="Aqueous sample volume in µL (e.g. '200', '200 uL', '0.2 mL')")
     p_pci.add_argument("-t", "--type", choices=["rna", "dna"], default="rna", help="Target nucleic acid")
     p_pci.add_argument("--ph", type=float, default=None, help="Phenol pH (default: 4.5 for RNA, 8.0 for DNA)")
     p_pci.add_argument("--json", action="store_true", help="Output machine-readable JSON")
@@ -3886,8 +4116,12 @@ def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:
-        parser.print_help()
+        print_quick_start_menu()
         sys.exit(0)
+
+    if getattr(args, "read_only", False) and args.command == "seq" and getattr(args, "seq_action", None) in ("save", "delete", "import"):
+        print("Error: Read-only mode active: 'seq' mutation is not permitted without write access.", file=sys.stderr)
+        sys.exit(1)
 
     handler = COMMAND_DISPATCH.get(args.command)
     if not handler:

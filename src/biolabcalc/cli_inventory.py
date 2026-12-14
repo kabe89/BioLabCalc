@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import dataclasses
+import difflib
 import json
 import os
 import sys
@@ -49,11 +50,13 @@ from .resource_registry import (
     parse_aliases,
 )
 from .tube_inventory import (
+    DEFAULT_FREEZER_NAME,
     FreezerBoxSpec,
     TubeInventory,
     TubeRecord,
     enrich_from_registry,
 )
+from .units import UnitParser
 
 DEFAULT_INVENTORY_PATH = os.path.join(".biolabcalc_data", "tube_inventory.json")
 
@@ -150,6 +153,57 @@ def _normalize_conflict_policy(raw: str) -> str:
         return val
     _die(f"Unsupported conflict policy {raw!r}")
     return "skip"
+
+
+def _is_dry_run(args: argparse.Namespace) -> bool:
+    """Return True when --dry-run is active on CLI arguments."""
+    return bool(getattr(args, "dry_run", False))
+
+
+def _assert_writable(args: argparse.Namespace, action_label: str) -> None:
+    """Block mutating CLI operations when --read-only is active."""
+    if getattr(args, "read_only", False):
+        _die(f"Read-only mode active: '{action_label}' is not permitted without write access.")
+
+
+def _resolve_audit_log_path(
+    args: argparse.Namespace,
+    inv_path: Optional[str] = None,
+    seq_store_path: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve audit log path, isolating custom inventory/seq dirs when BIOLABCALC_AUDIT_LOG is unset."""
+    explicit = getattr(args, "audit_log", None)
+    if explicit:
+        return str(explicit)
+    if os.environ.get("BIOLABCALC_AUDIT_LOG"):
+        return None
+    if inv_path and os.path.abspath(inv_path) != os.path.abspath(DEFAULT_INVENTORY_PATH):
+        return os.path.join(os.path.dirname(os.path.abspath(inv_path)), "inventory_audit.jsonl")
+    if seq_store_path:
+        return os.path.join(os.path.dirname(os.path.abspath(seq_store_path)), "inventory_audit.jsonl")
+    return None
+
+
+def _parse_volume_arg(raw_val: Any, explicit_unit: Optional[str] = None, allow_none: bool = False) -> Tuple[Optional[float], str]:
+    """Parse numeric or unit-suffixed volume strings (e.g. '100 uL', '0.5 mL', '50 nL')."""
+    if raw_val is None or str(raw_val).strip() == "":
+        if allow_none:
+            return None, (explicit_unit or "uL")
+        _die("Volume value is required.")
+    raw_s = str(raw_val).strip()
+    detected = UnitParser.extract_unit_label(raw_s, default_unit="")
+    unit_src = detected or (explicit_unit or "uL")
+    unit_low = unit_src.strip().lower()
+    if unit_low not in UnitParser.VOLUME_FACTORS:
+        _die(f"Unknown volume unit {unit_src!r}; expected nL, uL, mL, or L.")
+    try:
+        vol_ul = UnitParser.parse_volume(raw_s if detected else f"{raw_s} {unit_src}", target_unit="ul")
+    except ValueError as exc:
+        _die(str(exc))
+        return None, "uL"
+    canonical_map = {"nl": ("uL", 1.0), "ul": ("uL", 1.0), "µl": ("uL", 1.0), "ml": ("mL", 1e-3), "l": ("L", 1e-6)}
+    canon_unit, scale = canonical_map.get(unit_low, ("uL", 1.0))
+    return round(vol_ul * scale, 6), canon_unit
 
 
 def _resolve_inventory_path(args: argparse.Namespace) -> str:
@@ -378,21 +432,38 @@ def _handle_tube_mass_box_sheets(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_add(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube add")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
-    reg = LabResourceRegistry(args.db)
-    reg.init_db()
+    reg: Optional[LabResourceRegistry] = LabResourceRegistry(args.db)
+    if not dry_run or os.path.isfile(reg.db_path):
+        reg.init_db()
+    else:
+        reg = None
 
     custom_fields = _parse_kv_fields(args.field)
-    active_u = get_active_user(db_path=args.db)
+    active_u = get_active_user(db_path=args.db) if (not dry_run or os.path.isfile(args.db or "")) else None
     eff_maker = getattr(args, "maker", None) or getattr(args, "owner", None) or (active_u.user_id if active_u else None)
     eff_owner = getattr(args, "owner", None) or eff_maker
     comm_flag = getattr(args, "communal", None)
     if comm_flag is None and active_u is not None and active_u.default_communal:
         comm_flag = True
 
-    box_spec = _resolve_box_by_ref(inv, args.box_id or args.box_label)
+    box_ref = args.box_id or args.box_label
+    box_spec = _resolve_box_by_ref(inv, box_ref)
+    created_box = False
     if box_spec is None:
+        allow_create = bool(getattr(args, "create_box", False))
+        if not allow_create and sys.stdin.isatty() and not getattr(args, "json", False):
+            ans = input(f"Box '{box_ref}' does not exist. Create new {args.slots}-slot box? [y/N]: ").strip().lower()
+            allow_create = ans in ("y", "yes")
+        if not allow_create:
+            candidates = list(dict.fromkeys([b.box_label for b in inv.boxes] + [b.box_id for b in inv.boxes]))
+            matches = difflib.get_close_matches(box_ref or "", candidates, n=3, cutoff=0.4)
+            suggest = f" Did you mean: {', '.join(matches)}?" if matches else ""
+            _die(f"Box '{box_ref}' does not exist.{suggest} Pass --create-box to create a new box.")
+            return
         box_spec = FreezerBoxSpec.from_slot_count(
             box_label=args.box_label,
             freezer_name=args.freezer,
@@ -406,6 +477,27 @@ def _handle_tube_add(args: argparse.Namespace) -> None:
             default_communal=bool(comm_flag) if comm_flag is not None else False,
         )
         inv = inv.add_box(box_spec)
+        created_box = True
+
+    parsed_vol, parsed_vol_unit = _parse_volume_arg(args.volume_ul, explicit_unit=args.volume_unit, allow_none=True)
+    raw_conc = getattr(args, "conc_value", None)
+    parsed_conc_val = raw_conc
+    parsed_conc_unit = args.conc_unit
+    if raw_conc is not None and str(raw_conc).strip() != "":
+        conc_str = str(raw_conc).strip()
+        conc_lbl = UnitParser.extract_unit_label(conc_str, default_unit="")
+        if conc_lbl:
+            parsed_conc_unit = parsed_conc_unit or conc_lbl
+            num_part = conc_str[: len(conc_str) - len(conc_lbl)].strip()
+            try:
+                parsed_conc_val = float(num_part)
+            except ValueError:
+                parsed_conc_val = UnitParser.parse_unit_quantity(conc_str, default_unit=parsed_conc_unit, category="conc")
+        else:
+            try:
+                parsed_conc_val = float(conc_str)
+            except ValueError as exc:
+                _die(f"Invalid concentration {raw_conc!r}: {exc}")
 
     raw_dict: Dict[str, Any] = {
         "sample_name": args.name,
@@ -414,10 +506,10 @@ def _handle_tube_add(args: argparse.Namespace) -> None:
         "protein_type": args.protein_type,
         "cycle_number": args.cycle_number,
         "sequence": args.sequence,
-        "volume": args.volume_ul,
-        "volume_unit": args.volume_unit,
-        "concentration_value": args.conc_value,
-        "concentration_unit": args.conc_unit,
+        "volume": parsed_vol,
+        "volume_unit": parsed_vol_unit,
+        "concentration_value": parsed_conc_val,
+        "concentration_unit": parsed_conc_unit,
         "composition_summary": args.composition,
         "prep_scale": args.prep_scale,
         "is_purified_single_band": _parse_bool_flag(args.single_band),
@@ -440,7 +532,8 @@ def _handle_tube_add(args: argparse.Namespace) -> None:
         "custom_fields": custom_fields,
     }
     base_tube = TubeRecord.from_dict(raw_dict)
-    base_tube = enrich_from_registry(base_tube, reg)
+    if reg is not None:
+        base_tube = enrich_from_registry(base_tube, reg)
 
     aliquots = max(1, int(args.aliquots))
     if aliquots == 1:
@@ -458,7 +551,37 @@ def _handle_tube_add(args: argparse.Namespace) -> None:
         inv = inv.place_aliquots(base_tube, box_spec.box_id, slots)
         added_tubes = [t for t in inv.tubes if t.box_id == box_spec.box_id and t.slot in slots]
 
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "added_count": len(added_tubes),
+            "tubes": [_tube_json_dict(t) for t in added_tubes],
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Tube / Reagent Add (No Changes Written)", args)
+        for t in added_tubes:
+            print(f"  [DRY-RUN] {t.tube_id}: {t.sample_name} @ {t.box_label}:{t.slot}")
+        return
+
     saved_path = _save_inventory(inv, inv_path)
+    append_audit_event(
+        action="add_tube",
+        tube_id=added_tubes[0].tube_id if added_tubes else None,
+        sample_name=added_tubes[0].sample_name if added_tubes else args.name,
+        delta_volume_ul=sum((t.volume_ul or 0.0) for t in added_tubes),
+        details={
+            "tube_ids": [t.tube_id for t in added_tubes],
+            "created_box_id": box_spec.box_id if created_box else None,
+            "inventory_path": os.path.abspath(inv_path),
+        },
+        actor=eff_maker,
+        audit_path=_resolve_audit_log_path(args, inv_path),
+        db_path=getattr(args, "db", None),
+    )
     payload = {
         "status": "success",
         "inventory_path": saved_path,
@@ -489,14 +612,17 @@ def _handle_tube_list_or_search(args: argparse.Namespace) -> None:
     inv = _load_inventory(inv_path)
     reg: Optional[LabResourceRegistry] = None
     db_arg = getattr(args, "db", None)
-    if db_arg or getattr(args, "query", "") or getattr(args, "seq_query", None):
+    eff_query = getattr(args, "query_flag", None)
+    if eff_query is None:
+        eff_query = getattr(args, "query_pos", None) or getattr(args, "query", "") or ""
+    if db_arg or eff_query or getattr(args, "seq_query", None):
         reg = LabResourceRegistry(db_arg)
         if os.path.isfile(reg.db_path):
             reg.init_db()
         elif not db_arg:
             reg = None
     matched = inv.filter_tubes(
-        query=getattr(args, "query", "") or "",
+        query=eff_query,
         sample_type=getattr(args, "sample_type", None),
         protein_type=getattr(args, "protein_type", None),
         cycle_number=getattr(args, "cycle", None),
@@ -527,18 +653,32 @@ def _handle_tube_list_or_search(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_consume(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube consume")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
     target = inv.get_tube(args.tube_id)
     if target is None:
         _die(f"Tube '{args.tube_id}' not found in {inv_path}")
-    amount_ul = float(args.amount)
-    unit = (args.unit or target.volume_unit or "uL").strip().lower()
-    if unit == "ml":
-        amount_ul *= 1000.0
-    elif unit == "l":
-        amount_ul *= 1e6
+        return
+    raw_amt = str(args.amount).strip()
+    detected_unit = UnitParser.extract_unit_label(raw_amt, default_unit="")
+    unit = (detected_unit or args.unit or target.volume_unit or "uL").strip()
+    unit_low = unit.lower()
+    if unit_low not in UnitParser.VOLUME_FACTORS:
+        _die(f"Unknown volume unit {unit!r}. Expected nL, uL, mL, or L.")
+        return
+    try:
+        amount_ul = UnitParser.parse_volume(raw_amt if detected_unit else f"{raw_amt} {unit}", target_unit="ul")
+    except ValueError as exc:
+        _die(str(exc))
+        return
 
+    prev_state = {
+        "volume_ul": target.volume_ul,
+        "freeze_thaw_cycles": target.freeze_thaw_cycles,
+        "status": target.status,
+    }
     try:
         inv = inv.consume_volume(
             args.tube_id,
@@ -547,9 +687,35 @@ def _handle_tube_consume(args: argparse.Namespace) -> None:
         )
     except (KeyError, ValueError) as exc:
         _die(str(exc))
+        return
 
     updated = inv.get_tube(args.tube_id)
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "consumed_ul": amount_ul,
+            "tube": updated.to_dict() if updated else None,
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Tube Consume (No Changes Written)", args)
+        if updated:
+            print(f"  [DRY-RUN] {updated.tube_id}: -> Remaining={updated.volume_ul} {updated.volume_unit} | F/T={updated.freeze_thaw_cycles}")
+        return
+
     saved_path = _save_inventory(inv, inv_path)
+    append_audit_event(
+        action="consume_volume",
+        tube_id=args.tube_id,
+        sample_name=target.sample_name,
+        delta_volume_ul=-amount_ul,
+        details={"previous_state": prev_state, "inventory_path": os.path.abspath(inv_path)},
+        audit_path=_resolve_audit_log_path(args, inv_path),
+        db_path=getattr(args, "db", None),
+    )
     payload = {
         "status": "success",
         "inventory_path": saved_path,
@@ -564,12 +730,21 @@ def _handle_tube_consume(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_move(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube move")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
     target = inv.get_tube(args.tube_id)
     if target is None:
         _die(f"Tube '{args.tube_id}' not found in {inv_path}")
+        return
 
+    prev_state = {
+        "box_id": target.box_id,
+        "box_label": target.box_label,
+        "freezer_location": target.freezer_location,
+        "slot": target.slot,
+    }
     box_ref = args.to_box or target.box_id
     dest_box = _resolve_box_by_ref(inv, box_ref)
     target_box_id = dest_box.box_id if dest_box else box_ref
@@ -577,9 +752,33 @@ def _handle_tube_move(args: argparse.Namespace) -> None:
         inv = inv.move_tube(args.tube_id, target_box_id, args.to_slot.upper(), target_freezer=args.to_freezer)
     except (KeyError, ValueError) as exc:
         _die(str(exc))
+        return
 
     updated = inv.get_tube(args.tube_id)
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "tube": updated.to_dict() if updated else None,
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Tube Move (No Changes Written)", args)
+        if updated:
+            print(f"  [DRY-RUN] {updated.tube_id}: -> {updated.freezer_location} / {updated.box_label}:{updated.slot}")
+        return
+
     saved_path = _save_inventory(inv, inv_path)
+    append_audit_event(
+        action="move_tube",
+        tube_id=args.tube_id,
+        sample_name=target.sample_name,
+        details={"previous_state": prev_state, "inventory_path": os.path.abspath(inv_path)},
+        audit_path=_resolve_audit_log_path(args, inv_path),
+        db_path=getattr(args, "db", None),
+    )
     payload = {
         "status": "success",
         "inventory_path": saved_path,
@@ -696,14 +895,17 @@ def _sync_excel_files_to_eln_db(
 
 
 def _handle_tube_import_excel(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube import-excel")
+    dry_run = _is_dry_run(args)
     try:
         from .excel_extension import _auto_register_tube_sequences, parse_excel_inventory
     except ImportError as exc:
         _die(f"openpyxl is required to import Excel workbooks: {exc}")
+        return
 
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
-    create_inventory_snapshot(inv, reason="import_excel", snapshot_dir=getattr(args, "snapshot_dir", None))
+    pre_inv = inv
     policy = _normalize_conflict_policy(args.conflict)
     parsed = parse_excel_inventory(args.input, registry_db_path=args.db)
     for box_spec in parsed["boxes"]:
@@ -711,6 +913,24 @@ def _handle_tube_import_excel(args: argparse.Namespace) -> None:
     tubes = parsed["tubes"]
     inv, stats = inv.merge_tubes(tubes, conflict_policy=policy)
 
+    if dry_run:
+        payload: Dict[str, Any] = {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "boxes_synced": len(parsed["boxes"]),
+            "imported_rows": len(tubes),
+            "merge_stats": stats,
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Excel Import (No Changes Written)", args)
+        print(f"Parsed : {len(tubes)} tube(s), {len(parsed['boxes'])} box(es) from {args.input}")
+        print(f"Merge  : inserted={stats['inserted']} updated={stats['updated']} skipped={stats['skipped']}")
+        return
+
+    create_inventory_snapshot(pre_inv, reason="import_excel", snapshot_dir=getattr(args, "snapshot_dir", None))
     registered_sequences = 0
     if args.auto_register_seqs:
         reg = LabResourceRegistry(args.db)
@@ -750,26 +970,47 @@ def _handle_tube_import_excel(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_import_dir(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube import-dir")
+    dry_run = _is_dry_run(args)
     try:
         from .excel_extension import batch_import_directory_of_excel_sheets
     except ImportError as exc:
         _die(f"openpyxl is required to import Excel directories: {exc}")
+        return
 
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
-    create_inventory_snapshot(inv, reason="import_dir", snapshot_dir=getattr(args, "snapshot_dir", None))
     policy = _normalize_conflict_policy(args.conflict)
     res = batch_import_directory_of_excel_sheets(
         directory_path=args.input,
         existing_inventory=inv,
         conflict_policy=policy,
-        auto_register_sequences=args.auto_register_seqs,
+        auto_register_sequences=False if dry_run else args.auto_register_seqs,
         registry_db_path=args.db,
     )
     new_inv: TubeInventory = res["inventory"]
-    saved_path = _save_inventory(new_inv, inv_path)
     file_count = len(res["files_imported"])
     tube_count = int(res.get("tubes_imported", 0))
+    if dry_run:
+        payload: Dict[str, Any] = {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "files_imported": res["files_imported"],
+            "file_count": file_count,
+            "tube_count": tube_count,
+            "stats": res["stats"],
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Directory Batch Excel Import (No Changes Written)", args)
+        print(f"Files  : {file_count} workbook(s) scanned")
+        print(f"Tubes  : {tube_count} parsed | inserted={res['stats']['inserted']} updated={res['stats']['updated']} skipped={res['stats']['skipped']}")
+        return
+
+    create_inventory_snapshot(inv, reason="import_dir", snapshot_dir=getattr(args, "snapshot_dir", None))
+    saved_path = _save_inventory(new_inv, inv_path)
     eln_stats: Optional[Dict[str, int]] = None
     if (getattr(args, "sync_eln", False) or getattr(args, "eln_db", None)) and res["files_imported"]:
         eln_stats = _sync_excel_files_to_eln_db(
@@ -802,16 +1043,20 @@ def _handle_tube_import_dir(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_import_csv(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube import-csv")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
-    create_inventory_snapshot(inv, reason="import_csv", snapshot_dir=getattr(args, "snapshot_dir", None))
     policy = _normalize_conflict_policy(args.conflict)
     csv_path = args.input
     if not csv_path or "\n" in csv_path or len(csv_path) >= 255 or not Path(csv_path).is_file():
         _die(f"CSV file not found: {csv_path}")
 
-    reg = LabResourceRegistry(args.db)
-    reg.init_db()
+    reg: Optional[LabResourceRegistry] = LabResourceRegistry(args.db)
+    if not dry_run or os.path.isfile(reg.db_path):
+        reg.init_db()
+    else:
+        reg = None
     parsed: List[TubeRecord] = []
     with open(csv_path, "r", encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
@@ -823,9 +1068,27 @@ def _handle_tube_import_csv(args: argparse.Namespace) -> None:
             if "sample_name" not in norm:
                 norm["sample_name"] = name
             rec = TubeRecord.from_dict(norm)
-            parsed.append(enrich_from_registry(rec, reg))
+            parsed.append(enrich_from_registry(rec, reg) if reg is not None else rec)
 
+    pre_inv = inv
     inv, stats = inv.merge_tubes(parsed, conflict_policy=policy)
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "imported_rows": len(parsed),
+            "merge_stats": stats,
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: CSV Tubes Import (No Changes Written)", args)
+        print(f"Parsed : {len(parsed)} row(s) from {csv_path}")
+        print(f"Merge  : inserted={stats['inserted']} updated={stats['updated']} skipped={stats['skipped']}")
+        return
+
+    create_inventory_snapshot(pre_inv, reason="import_csv", snapshot_dir=getattr(args, "snapshot_dir", None))
     saved_path = _save_inventory(inv, inv_path)
     payload = {
         "status": "success",
@@ -887,15 +1150,38 @@ def _handle_tube_export_profile(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_import_profile(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube import-profile")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
-    create_inventory_snapshot(inv, reason=f"import_{args.profile}", snapshot_dir=getattr(args, "snapshot_dir", None))
     policy = _normalize_conflict_policy(args.conflict)
-    reg = LabResourceRegistry(args.db)
-    reg.init_db()
+    reg: Optional[LabResourceRegistry] = LabResourceRegistry(args.db)
+    if not dry_run or os.path.isfile(reg.db_path):
+        reg.init_db()
+    else:
+        reg = None
     parsed = import_inventory_profile(args.input, profile=args.profile)
-    enriched = [enrich_from_registry(t, reg) for t in parsed]
+    enriched = [enrich_from_registry(t, reg) if reg is not None else t for t in parsed]
+    pre_inv = inv
     inv, stats = inv.merge_tubes(enriched, conflict_policy=policy)
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "profile": args.profile,
+            "inventory_path": os.path.abspath(inv_path),
+            "imported_rows": len(enriched),
+            "merge_stats": stats,
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header(f"Dry-Run: External Profile Import ({args.profile})", args)
+        print(f"Parsed : {len(enriched)} row(s)")
+        print(f"Merge  : inserted={stats['inserted']} updated={stats['updated']} skipped={stats['skipped']}")
+        return
+
+    create_inventory_snapshot(pre_inv, reason=f"import_{args.profile}", snapshot_dir=getattr(args, "snapshot_dir", None))
     saved_path = _save_inventory(inv, inv_path)
     if args.json:
         _dump_json(
@@ -946,12 +1232,14 @@ def run_quick_log_wizard(
     print_fn: Callable[..., None] = print,
 ) -> Dict[str, Any]:
     """Interactive benchtop quick-log loop with set-once owner, last-session defaults & auto-slot."""
+    _assert_writable(args, "tube quick-log")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
     db_path = getattr(args, "db", None)
     cfg_path = getattr(args, "config", None)
     session_path = getattr(args, "session_file", None)
-    audit_path = getattr(args, "audit_log", None)
+    audit_path = _resolve_audit_log_path(args, inv_path)
 
     reg = LabResourceRegistry(db_path)
     reg.init_db()
@@ -969,7 +1257,7 @@ def run_quick_log_wizard(
         print_fn(f"Saved active researcher: {active_u.full_name} ({active_u.initials})")
 
     last = load_last_session(session_path)
-    default_freezer = last.get("freezer") or "-80°C Cryo Vault"
+    default_freezer = last.get("freezer") or DEFAULT_FREEZER_NAME
     default_box = last.get("box_label") or "Box 1"
     default_color = last.get("box_color") or "blue"
 
@@ -978,7 +1266,16 @@ def run_quick_log_wizard(
     color_in = input_fn(f"Box Color [{default_color}]: ").strip() or default_color
 
     box_spec = _resolve_box_by_ref(inv, box_in)
+    created_box = False
     if box_spec is None:
+        if inv.boxes and not getattr(args, "create_box", False):
+            candidates = [b.box_label for b in inv.boxes]
+            matches = difflib.get_close_matches(box_in, candidates, n=3, cutoff=0.4)
+            if matches:
+                print_fn(f"Box '{box_in}' not found. Closest matches: {', '.join(matches)}")
+            confirm = input_fn(f"Create new 81-slot box '{box_in}'? [y/N]: ").strip().lower()
+            if confirm not in ("y", "yes"):
+                raise ValueError(f"Aborted creating new box '{box_in}'.")
         box_spec = FreezerBoxSpec.from_slot_count(
             box_label=box_in,
             freezer_name=freezer_in,
@@ -989,6 +1286,7 @@ def run_quick_log_wizard(
             default_communal=active_u.default_communal,
         )
         inv = inv.add_box(box_spec)
+        created_box = True
 
     logged: List[TubeRecord] = []
     while True:
@@ -998,11 +1296,13 @@ def run_quick_log_wizard(
         sample_type = input_fn("Category / Type [General]: ").strip() or "General"
         suggested_slot = inv.next_free_slot(box_spec.box_id) or "A1"
         slot_in = (input_fn(f"Slot [{suggested_slot}]: ").strip() or suggested_slot).upper()
-        vol_raw = input_fn("Volume uL [100]: ").strip() or "100"
+        vol_raw = input_fn("Volume (e.g. '100 uL', '0.5 mL') [100 uL]: ").strip() or "100 uL"
         try:
-            vol_val: Optional[float] = float(vol_raw)
-        except ValueError:
-            vol_val = None
+            vol_val: Optional[float] = UnitParser.parse_volume(vol_raw, target_unit="ul")
+        except ValueError as exc:
+            print_fn(f"Invalid volume {vol_raw!r}: {exc}. Retrying prompt.")
+            vol_raw2 = input_fn("Enter volume with unit (e.g. '100 uL'): ").strip() or "100 uL"
+            vol_val = UnitParser.parse_volume(vol_raw2, target_unit="ul")
         comm_raw = input_fn("Communal lab access? [y/N]: ").strip().lower()
         is_comm: Optional[bool] = True if comm_raw in ("y", "yes") else (False if comm_raw in ("n", "no") else None)
 
@@ -1035,20 +1335,35 @@ def run_quick_log_wizard(
         rec = enrich_from_registry(rec, reg)
         inv = inv.add_tube(rec)
         logged.append(rec)
-        append_audit_event(
-            action="quick_log",
-            tube_id=rec.tube_id,
-            sample_name=rec.sample_name,
-            delta_volume_ul=rec.volume_ul,
-            details={"box_label": box_spec.box_label, "slot": rec.slot},
-            actor=active_u.user_id,
-            audit_path=audit_path,
-            db_path=reg.db_path,
-        )
+        if not dry_run:
+            append_audit_event(
+                action="quick_log",
+                tube_id=rec.tube_id,
+                sample_name=rec.sample_name,
+                delta_volume_ul=rec.volume_ul,
+                details={
+                    "box_label": box_spec.box_label,
+                    "slot": rec.slot,
+                    "created_box_id": box_spec.box_id if created_box else None,
+                    "inventory_path": os.path.abspath(inv_path),
+                },
+                actor=active_u.user_id,
+                audit_path=audit_path,
+                db_path=reg.db_path,
+            )
 
         again = input_fn("Log another tube in this box? [Y/n]: ").strip().lower()
         if again in ("n", "no"):
             break
+
+    if dry_run:
+        return {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "added_count": len(logged),
+            "tubes": [_tube_json_dict(t) for t in logged],
+        }
 
     save_last_session(
         {"freezer": freezer_in, "box_label": box_in, "box_color": color_in},
@@ -1074,6 +1389,8 @@ def _handle_tube_quick_log(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_clone(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube clone")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
     overrides: Dict[str, Any] = {}
@@ -1086,13 +1403,31 @@ def _handle_tube_clone(args: argparse.Namespace) -> None:
     except (KeyError, ValueError) as exc:
         _die(str(exc))
         return
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "inventory_path": os.path.abspath(inv_path),
+            "tube": _tube_json_dict(cloned),
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Tube Clone (No Changes Written)", args)
+        print(f"[DRY-RUN] Source : {args.tube_id} -> Clone [{cloned.tube_id}] @ {cloned.box_label}:{cloned.slot}")
+        return
     saved_path = _save_inventory(inv, inv_path)
     append_audit_event(
         action="clone_tube",
         tube_id=cloned.tube_id,
         sample_name=cloned.sample_name,
-        details={"source_tube_id": args.tube_id, "slot": cloned.slot},
-        audit_path=getattr(args, "audit_log", None),
+        details={
+            "source_tube_id": args.tube_id,
+            "slot": cloned.slot,
+            "tube_ids": [cloned.tube_id],
+            "inventory_path": os.path.abspath(inv_path),
+        },
+        audit_path=_resolve_audit_log_path(args, inv_path),
         db_path=getattr(args, "db", None),
     )
     payload = {
@@ -1128,6 +1463,7 @@ def _handle_tube_alerts(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_undo_import(args: argparse.Namespace) -> None:
+    _assert_writable(args, "tube undo-import")
     inv_path = _resolve_inventory_path(args)
     try:
         res = rollback_last_snapshot(
@@ -1144,6 +1480,179 @@ def _handle_tube_undo_import(args: argparse.Namespace) -> None:
     _header("Inventory Rolled Back to Latest Snapshot", args)
     print(f"Snapshot : {res['snapshot_path']}")
     print(f"Restored : {res['tube_count']} tube(s) across {res['box_count']} box(es)")
+
+
+def _handle_tube_undo(args: argparse.Namespace) -> None:
+    """Undo the most recent reversible tube, import, or sequence deletion audit event."""
+    _assert_writable(args, "tube undo")
+    dry_run = _is_dry_run(args)
+    inv_path = _resolve_inventory_path(args)
+    seq_store_arg = getattr(args, "seq_store", None)
+    audit_path = _resolve_audit_log_path(args, inv_path, seq_store_path=seq_store_arg)
+    events = read_audit_log(audit_path=audit_path, limit=0)
+
+    undone_keys = {
+        str(ev.get("details", {}).get("undone_key"))
+        for ev in events
+        if ev.get("action") == "undo" and isinstance(ev.get("details"), dict)
+    }
+    reversible_actions = {
+        "consume_volume",
+        "dilute_consume",
+        "move_tube",
+        "add_tube",
+        "quick_log",
+        "clone_tube",
+        "seq_delete",
+    }
+
+    target_ev: Optional[Dict[str, Any]] = None
+    target_key = ""
+    for idx in range(len(events) - 1, -1, -1):
+        ev = events[idx]
+        act = ev.get("action")
+        if act not in reversible_actions:
+            continue
+        key = f"{ev.get('timestamp', '')}|{act}|{ev.get('tube_id') or ''}|{idx}"
+        alt_key = f"{ev.get('timestamp', '')}|{act}|{ev.get('tube_id') or ''}"
+        if key in undone_keys or alt_key in undone_keys:
+            continue
+        target_ev = ev
+        target_key = key
+        break
+
+    if target_ev is None:
+        if getattr(args, "snapshot_dir", None):
+            _handle_tube_undo_import(args)
+            return
+        _die("No reversible audit action found to undo.")
+        return
+
+    act = str(target_ev.get("action"))
+    tid = target_ev.get("tube_id")
+    details = target_ev.get("details") or {}
+
+    if act == "seq_delete":
+        prev = details.get("previous_state") or {}
+        if not prev or not prev.get("sequence"):
+            _die("Audit entry for seq_delete lacks previous_state to restore.")
+            return
+        store_path = seq_store_arg or details.get("seq_store_path")
+        if not dry_run:
+            from .sequence_store import SequenceRecord, save_sequence
+
+            rec = SequenceRecord(
+                id=str(prev.get("id") or tid or ""),
+                name=str(prev.get("name") or tid or ""),
+                sequence=str(prev.get("sequence") or ""),
+                seq_type=str(prev.get("seq_type") or "dna"),
+                description=str(prev.get("description") or ""),
+            )
+            save_sequence(rec, filepath=store_path)
+            append_audit_event(
+                action="undo",
+                tube_id=tid,
+                sample_name=rec.name,
+                details={"undone_key": target_key, "undone_action": act, "seq_store_path": store_path},
+                audit_path=audit_path,
+                db_path=getattr(args, "db", None),
+            )
+        payload = {
+            "status": "dry_run" if dry_run else "success",
+            "dry_run": dry_run,
+            "undone_action": act,
+            "restored_sequence_id": prev.get("id") or tid,
+            "seq_store_path": store_path,
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Undo Sequence Delete" if dry_run else "Undone: Sequence Restored", args)
+        print(f"Sequence : {prev.get('id') or tid}")
+        return
+
+    target_inv_path = inv_path
+    if os.path.abspath(inv_path) == os.path.abspath(DEFAULT_INVENTORY_PATH) and details.get("inventory_path"):
+        target_inv_path = str(details["inventory_path"])
+    inv = _load_inventory(target_inv_path)
+
+    if act in ("consume_volume", "dilute_consume"):
+        tube = inv.get_tube(tid or "")
+        if tube is None:
+            _die(f"Cannot undo {act}: tube '{tid}' no longer exists in {target_inv_path}")
+            return
+        prev = details.get("previous_state") or {}
+        restored = dataclasses.replace(
+            tube,
+            volume_ul=prev.get("volume_ul", tube.volume_ul),
+            freeze_thaw_cycles=int(prev.get("freeze_thaw_cycles", tube.freeze_thaw_cycles)),
+            status=prev.get("status"),
+        )
+        inv = inv.add_tube(restored)
+    elif act == "move_tube":
+        tube = inv.get_tube(tid or "")
+        if tube is None:
+            _die(f"Cannot undo move_tube: tube '{tid}' not found.")
+            return
+        prev = details.get("previous_state") or {}
+        restored = dataclasses.replace(
+            tube,
+            box_id=prev.get("box_id", tube.box_id),
+            box_label=prev.get("box_label", tube.box_label),
+            freezer_location=prev.get("freezer_location", tube.freezer_location),
+            slot=prev.get("slot", tube.slot),
+        )
+        inv = inv.add_tube(restored)
+    elif act in ("add_tube", "quick_log", "clone_tube"):
+        remove_ids = set(details.get("tube_ids") or ([tid] if tid else []))
+        inv = dataclasses.replace(
+            inv,
+            tubes=tuple(t for t in inv.tubes if t.tube_id not in remove_ids),
+        )
+        created_box_id = details.get("created_box_id")
+        if created_box_id and not any(t.box_id == created_box_id for t in inv.tubes):
+            inv = dataclasses.replace(
+                inv,
+                boxes=tuple(b for b in inv.boxes if b.box_id != created_box_id),
+            )
+
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "undone_action": act,
+            "tube_id": tid,
+            "inventory_path": target_inv_path,
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Undo Action (No Changes Written)", args)
+        print(f"[DRY-RUN] Undo {act} ({tid or target_ev.get('sample_name') or '-'})")
+        return
+
+    saved_path = _save_inventory(inv, target_inv_path)
+    append_audit_event(
+        action="undo",
+        tube_id=tid,
+        sample_name=target_ev.get("sample_name"),
+        details={"undone_key": target_key, "undone_action": act, "inventory_path": saved_path},
+        audit_path=audit_path,
+        db_path=getattr(args, "db", None),
+    )
+    payload = {
+        "status": "success",
+        "undone_action": act,
+        "tube_id": tid,
+        "inventory_path": saved_path,
+        "tube_count": len(inv.tubes),
+    }
+    if args.json:
+        _dump_json(payload, compact=args.compact)
+        return
+    _header("Last Inventory Action Undone", args)
+    print(f"Undone    : {act} ({tid or target_ev.get('sample_name') or '-'})")
+    print(f"Saved     : {saved_path}")
 
 
 def _handle_tube_init_manifest(args: argparse.Namespace) -> None:
@@ -1184,24 +1693,57 @@ def _handle_tube_labels(args: argparse.Namespace) -> None:
 
 
 def _handle_tube_dilute_from_tube(args: argparse.Namespace) -> None:
+    if getattr(args, "consume", False):
+        _assert_writable(args, "tube dilute-from-tube --consume")
+    dry_run = _is_dry_run(args)
     inv_path = _resolve_inventory_path(args)
     inv = _load_inventory(inv_path)
     target = inv.get_tube(args.tube_id)
     if target is None:
         _die(f"Tube '{args.tube_id}' not found")
         return
+
+    raw_conc = str(args.target_conc).strip()
+    conc_lbl = UnitParser.extract_unit_label(raw_conc, default_unit="")
+    target_unit = args.target_unit or conc_lbl or target.concentration_unit
+    if conc_lbl:
+        num_part = raw_conc[: len(raw_conc) - len(conc_lbl)].strip()
+        try:
+            target_conc_val = float(num_part)
+        except ValueError:
+            target_conc_val = UnitParser.parse_unit_quantity(raw_conc, default_unit=target_unit or "uM", category="conc")
+    else:
+        try:
+            target_conc_val = float(raw_conc)
+        except ValueError as exc:
+            _die(f"Invalid --target-conc {args.target_conc!r}: {exc}")
+            return
+
+    raw_fvol = str(args.final_vol_ul).strip()
+    fvol_lbl = UnitParser.extract_unit_label(raw_fvol, default_unit="")
+    try:
+        final_vol_ul = UnitParser.parse_volume(raw_fvol if fvol_lbl else f"{raw_fvol} uL", target_unit="ul")
+    except ValueError as exc:
+        _die(f"Invalid --final-vol-ul {args.final_vol_ul!r}: {exc}")
+        return
+
     try:
         calc = calculate_dilution_from_tube(
             target,
-            target_conc=args.target_conc,
-            target_conc_unit=args.target_unit,
-            final_volume_ul=args.final_vol_ul,
+            target_conc=target_conc_val,
+            target_conc_unit=target_unit,
+            final_volume_ul=final_vol_ul,
         )
     except ValueError as exc:
         _die(str(exc))
         return
 
-    if args.consume:
+    if args.consume and not dry_run:
+        prev_state = {
+            "volume_ul": target.volume_ul,
+            "freeze_thaw_cycles": target.freeze_thaw_cycles,
+            "status": target.status,
+        }
         inv = inv.consume_volume(target.tube_id, calc["stock_volume_ul"])
         _save_inventory(inv, inv_path)
         append_audit_event(
@@ -1209,13 +1751,21 @@ def _handle_tube_dilute_from_tube(args: argparse.Namespace) -> None:
             tube_id=target.tube_id,
             sample_name=target.sample_name,
             delta_volume_ul=-calc["stock_volume_ul"],
-            details=calc,
-            audit_path=getattr(args, "audit_log", None),
+            details={**calc, "previous_state": prev_state, "inventory_path": os.path.abspath(inv_path)},
+            audit_path=_resolve_audit_log_path(args, inv_path),
             db_path=getattr(args, "db", None),
         )
 
     if args.json:
-        _dump_json({"status": "success", "dilution": calc, "consumed": bool(args.consume)}, compact=args.compact)
+        _dump_json(
+            {
+                "status": "dry_run" if (args.consume and dry_run) else "success",
+                "dry_run": bool(args.consume and dry_run),
+                "dilution": calc,
+                "consumed": bool(args.consume and not dry_run),
+            },
+            compact=args.compact,
+        )
         return
     _header(f"Dilution Calculator Bridge: {calc['sample_name']}", args)
     print(f"Stock       : {calc['stock_conc_value']} {calc['stock_conc_unit']}")
@@ -1305,6 +1855,7 @@ def handle_tube(args: argparse.Namespace) -> None:
         "quick-log": _handle_tube_quick_log,
         "clone": _handle_tube_clone,
         "alerts": _handle_tube_alerts,
+        "undo": _handle_tube_undo,
         "undo-import": _handle_tube_undo_import,
         "init-manifest": _handle_tube_init_manifest,
         "labels": _handle_tube_labels,
@@ -1338,6 +1889,7 @@ def handle_tube(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_init(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry init")
     reg = LabResourceRegistry(args.db)
     db_path = reg.init_db()
     if args.json:
@@ -1348,6 +1900,7 @@ def _handle_registry_init(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_seed_acronyms(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry seed-acronyms")
     reg = LabResourceRegistry(args.db)
     reg.init_db()
     count = reg.seed_common_reagents(overwrite=args.overwrite)
@@ -1363,6 +1916,7 @@ def _handle_registry_seed_acronyms(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_add_seq(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry add-seq")
     reg = LabResourceRegistry(args.db)
     reg.init_db()
     cf = _parse_kv_fields(args.field)
@@ -1389,6 +1943,7 @@ def _handle_registry_add_seq(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_add_protein(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry add-protein")
     reg = LabResourceRegistry(args.db)
     reg.init_db()
     cf = _parse_kv_fields(args.field)
@@ -1419,6 +1974,7 @@ def _handle_registry_add_protein(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_add_resource(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry add-resource")
     reg = LabResourceRegistry(args.db)
     reg.init_db()
     comps = tuple(_parse_component_spec(c) for c in (args.component or ()))
@@ -1475,6 +2031,7 @@ def _handle_registry_scale_buffer(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_import_legacy(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry import-legacy-aptamers")
     reg = LabResourceRegistry(args.db)
     reg.init_db()
     try:
@@ -1496,7 +2053,10 @@ def _handle_registry_import_legacy(args: argparse.Namespace) -> None:
 def _handle_registry_search(args: argparse.Namespace) -> None:
     reg = LabResourceRegistry(args.db)
     reg.init_db()
-    hits = reg.search_catalog(query=args.query, category=args.category)
+    eff_query = getattr(args, "query_flag", None)
+    if eff_query is None:
+        eff_query = getattr(args, "query_pos", None) or getattr(args, "query", "") or ""
+    hits = reg.search_catalog(query=eff_query, category=args.category)
     if args.json:
         _dump_json({"status": "success", "count": len(hits), "results": hits}, compact=args.compact)
         return
@@ -1558,6 +2118,7 @@ def _handle_registry_export_catalog(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_import_fasta(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry import-fasta")
     reg = LabResourceRegistry(args.db)
     reg.init_db()
     parsed = import_from_fasta(args.input, default_biomolecule_type=args.biomolecule_type)
@@ -1577,6 +2138,7 @@ def _handle_registry_import_fasta(args: argparse.Namespace) -> None:
 
 
 def _handle_registry_import_genbank(args: argparse.Namespace) -> None:
+    _assert_writable(args, "registry import-genbank")
     reg = LabResourceRegistry(args.db)
     reg.init_db()
     parsed = import_from_genbank(args.input, default_biomolecule_type=args.biomolecule_type)
@@ -1619,6 +2181,7 @@ def handle_registry(args: argparse.Namespace) -> None:
 
 
 def _handle_user_set_me(args: argparse.Namespace) -> None:
+    _assert_writable(args, "user set-me")
     uid = args.user_id or normalize_user_id(args.name)
     user = LabUser(
         user_id=uid,
@@ -1681,10 +2244,41 @@ def _handle_user_list(args: argparse.Namespace) -> None:
 
 
 def _handle_user_mark_left(args: argparse.Namespace) -> None:
+    _assert_writable(args, "user mark-left")
+    dry_run = _is_dry_run(args)
+    if args.auto_communal and not dry_run and not getattr(args, "yes", False):
+        if sys.stdin.isatty() and not getattr(args, "json", False):
+            ans = input(f"Promote tubes owned by '{args.user}' to communal lab access? [y/N]: ").strip().lower()
+            if ans not in ("y", "yes"):
+                _die("Aborted alumni offboarding.")
+                return
+        else:
+            _die(
+                f"Offboarding '{args.user}' with --auto-communal promotes tubes to communal access. "
+                "Re-run with --yes to confirm (or pass --no-auto-communal)."
+            )
+            return
+
     inv_path = _resolve_inventory_path(args)
     inv: Optional[TubeInventory] = None
     if os.path.isfile(inv_path):
         inv = _load_inventory(inv_path)
+
+    if dry_run:
+        payload = {
+            "status": "dry_run",
+            "dry_run": True,
+            "user": args.user,
+            "auto_communal": bool(args.auto_communal),
+            "successor": args.successor,
+            "inventory_path": os.path.abspath(inv_path),
+        }
+        if args.json:
+            _dump_json(payload, compact=args.compact)
+            return
+        _header("Dry-Run: Researcher Offboarding (No Changes Written)", args)
+        print(f"[DRY-RUN] User={args.user} | AutoCommunal={args.auto_communal} | Successor={args.successor or '-'}")
+        return
 
     try:
         res = mark_user_left_lab(
@@ -1814,7 +2408,7 @@ def register_inventory_subparsers(
     p_nbs = tube_sub.add_parser("new-box-sheet", parents=[common], help="Generate a color-coded Excel box logging sheet with dropdowns")
     p_nbs.add_argument("--box-label", default="Freezer Box 1", help="Human-readable box label")
     p_nbs.add_argument("--box-id", default=None, help="Stable box ID (optional)")
-    p_nbs.add_argument("--freezer", default="Cryo Vault", help="Freezer name / location")
+    p_nbs.add_argument("--freezer", default=DEFAULT_FREEZER_NAME, help="Freezer name / location")
     p_nbs.add_argument("--rack", default=None, help="Rack or shelf identifier")
     p_nbs.add_argument("--storage-temp", default="-20°C", help="Storage temperature label")
     p_nbs.add_argument("--slots", type=int, default=81, help="Box/half-box/tray capacity (e.g. 24 tray, 45 half-box, 48/96 tray, 81, 100)")
@@ -1839,7 +2433,7 @@ def register_inventory_subparsers(
     p_mbs.add_argument("--count", type=int, default=10, help="Number of freezer boxes to generate")
     p_mbs.add_argument("--prefix", default="Box", help="Box label prefix")
     p_mbs.add_argument("--start-index", type=int, default=1, help="Starting box index")
-    p_mbs.add_argument("--freezer", default="Cryo Vault", help="Freezer location")
+    p_mbs.add_argument("--freezer", default=DEFAULT_FREEZER_NAME, help="Freezer location")
     p_mbs.add_argument("--storage-temp", default="-80°C", help="Storage temperature")
     p_mbs.add_argument("--slots", type=int, default=81, help="Slots per box/half-box/tray (e.g. 24, 45, 48, 81, 96, 100)")
     p_mbs.add_argument("--box-type", default=None, help="Explicit layout (9x9, 10x10, 5x9, half-box, 4x6, 24-well, 48-well, 96-well, tray)")
@@ -1859,9 +2453,9 @@ def register_inventory_subparsers(
     p_add.add_argument("--protein-type", default=None, help="Protein subtype (Enzyme, Antibody, Receptor, etc.)")
     p_add.add_argument("--cycle", dest="cycle_number", default=None, help="SELEX cycle or round (e.g. R5)")
     p_add.add_argument("--seq", dest="sequence", default=None, help="DNA/RNA/amino-acid sequence")
-    p_add.add_argument("--volume", dest="volume_ul", type=float, default=None, help="Numeric volume")
-    p_add.add_argument("--vol-unit", dest="volume_unit", default="uL", help="Volume unit (uL, mL, L)")
-    p_add.add_argument("--conc", dest="conc_value", type=float, default=None, help="Concentration value")
+    p_add.add_argument("--volume", dest="volume_ul", default=None, help="Volume (number or with unit, e.g. '100 uL', '0.5 mL')")
+    p_add.add_argument("--vol-unit", dest="volume_unit", default="uL", help="Volume unit (nL, uL, mL, L)")
+    p_add.add_argument("--conc", dest="conc_value", default=None, help="Concentration (number or with unit, e.g. '10 uM')")
     p_add.add_argument("--conc-unit", dest="conc_unit", default=None, help="Concentration unit (uM, nM, mM, M, mg/mL, %% w/v, %% v/v, X)")
     p_add.add_argument("--composition", default=None, help="Buffer/reagent composition summary")
     p_add.add_argument("--prep-scale", default=None, help="Prep scale (e.g. Maxiprep, Analytical, Stock)")
@@ -1870,10 +2464,11 @@ def register_inventory_subparsers(
     p_add.add_argument("--ph-temp", type=float, default=25.0, help="pH measurement temperature (C)")
     p_add.add_argument("--vendor", default=None, help="Vendor name")
     p_add.add_argument("--ref", dest="ref_id", default=None, help="Notebook / catalog reference ID")
-    p_add.add_argument("--freezer", default="-80°C Cryo Vault", help="Freezer name")
+    p_add.add_argument("--freezer", default=DEFAULT_FREEZER_NAME, help="Freezer name")
     p_add.add_argument("--storage-temp", default="-80°C", help="Storage temperature string (e.g. -80C, -20°C, 4C)")
     p_add.add_argument("--box-label", default="General Box", help="Target box label")
     p_add.add_argument("--box-id", default=None, help="Target box ID (optional)")
+    p_add.add_argument("--create-box", action="store_true", help="Create the target box automatically if it does not yet exist")
     p_add.add_argument("--box-color", default="blue", help="Box color if box is created on-the-fly")
     p_add.add_argument("--slots", type=int, default=81, help="Box/half-box/tray capacity if created on-the-fly (e.g. 24, 45, 48, 81, 96, 100)")
     p_add.add_argument("--box-type", default=None, help="Box/half-box/tray layout if created on-the-fly (e.g. 5x9, half-box, 24-well, 96-well, tray)")
@@ -1889,6 +2484,7 @@ def register_inventory_subparsers(
     p_add.add_argument("--field", action="append", default=[], metavar="KEY=VALUE", help="Custom metadata field (repeatable)")
     p_add.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
     p_add.add_argument("--db", default=None, help="Optional SQLite resource registry path")
+    p_add.add_argument("--audit-log", default=None, help="Optional JSONL audit log override")
     _add_json_flags(p_add)
 
     p_list = tube_sub.add_parser("list", parents=[common], help="List tubes filtered by freezer, box, type, or status")
@@ -1901,7 +2497,8 @@ def register_inventory_subparsers(
     _add_json_flags(p_list)
 
     p_search = tube_sub.add_parser("search", parents=[common], help="Search tubes across names, aliases, cycles, linked sequences/proteins, and custom fields")
-    p_search.add_argument("--query", default="", help="Free-text query (matches name, aliases, linked proteins/sequences, composition, custom fields, ref #)")
+    p_search.add_argument("query_pos", nargs="?", default="", help="Free-text query (matches name, aliases, linked proteins/sequences, composition, custom fields, ref #)")
+    p_search.add_argument("--query", dest="query_flag", default=None, help="Optional explicit free-text query")
     p_search.add_argument("--seq-query", default=None, help="Substring query within sequence or linked protein/construct")
     p_search.add_argument("--cycle", default=None, help="Filter by cycle number")
     p_search.add_argument("--type", dest="sample_type", default=None, help="Filter by sample type")
@@ -1915,10 +2512,11 @@ def register_inventory_subparsers(
 
     p_cons = tube_sub.add_parser("consume", parents=[common], help="Consume volume from a tube and increment freeze-thaw counter")
     p_cons.add_argument("--tube-id", required=True, help="Tube ID")
-    p_cons.add_argument("--amount", type=float, required=True, help="Volume consumed")
-    p_cons.add_argument("--unit", default=None, help="Volume unit (uL, mL, L)")
+    p_cons.add_argument("--amount", required=True, help="Volume consumed (number or with unit, e.g. '10 uL', '50 nL')")
+    p_cons.add_argument("--unit", default=None, help="Volume unit (nL, uL, mL, L)")
     p_cons.add_argument("--no-freeze-thaw", action="store_true", help="Do not increment freeze-thaw count")
     p_cons.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_cons.add_argument("--audit-log", default=None, help="Optional JSONL audit log override")
     _add_json_flags(p_cons)
 
     p_move = tube_sub.add_parser("move", parents=[common], help="Relocate a tube to another slot or box")
@@ -1927,6 +2525,7 @@ def register_inventory_subparsers(
     p_move.add_argument("--to-slot", required=True, help="Destination grid coordinate (e.g. C5)")
     p_move.add_argument("--to-freezer", default=None, help="Optional new freezer location override")
     p_move.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_move.add_argument("--audit-log", default=None, help="Optional JSONL audit log override")
     _add_json_flags(p_move)
 
     p_exp = tube_sub.add_parser("export-excel", parents=[common], help="Export full inventory (all boxes & visual maps) to Excel")
@@ -1942,7 +2541,7 @@ def register_inventory_subparsers(
 
     p_impx = tube_sub.add_parser("import-excel", parents=[common], help="Import/update boxes, tubes & custom columns from an Excel sheet")
     p_impx.add_argument("-i", "--input", required=True, help="Input .xlsx file path")
-    p_impx.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="upsert", help="Conflict policy (default: upsert)")
+    p_impx.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="skip", help="Conflict policy (default: skip; pass upsert/overwrite to update existing tubes)")
     p_impx.add_argument("--auto-register-seqs", action="store_true", help="Auto-upsert sequences and proteins into registry DB")
     p_impx.add_argument("--sync-eln", action="store_true", help="Also sync imported rows into the ELN SQLite database")
     p_impx.add_argument("--eln-db", default=None, help="Optional ELN SQLite store path (implies ELN sync)")
@@ -1952,7 +2551,7 @@ def register_inventory_subparsers(
 
     p_synx = tube_sub.add_parser("sync-excel", parents=[common], help="Update databases directly from an edited Excel sheet")
     p_synx.add_argument("-i", "--input", required=True, help="Updated .xlsx file path")
-    p_synx.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="upsert", help="Conflict policy (default: upsert)")
+    p_synx.add_argument("--conflict", choices=["skip", "overwrite", "upsert", "error"], default="skip", help="Conflict policy (default: skip; pass upsert/overwrite to update existing tubes)")
     p_synx.add_argument("--auto-register-seqs", dest="auto_register_seqs", action="store_true", default=True, help="Auto-upsert sequences/proteins into registry DB (default: True)")
     p_synx.add_argument("--no-auto-register-seqs", dest="auto_register_seqs", action="store_false", help="Skip registry DB upsert")
     p_synx.add_argument("--sync-eln", dest="sync_eln", action="store_true", default=True, help="Sync into ELN SQLite database (default: True)")
@@ -1980,7 +2579,7 @@ def register_inventory_subparsers(
     _add_json_flags(p_impc)
 
     p_expf = tube_sub.add_parser("export-fasta", parents=[common], help="Export sequenced tubes as multi-FASTA for SnapGene/Benchling/ViennaRNA")
-    p_expf.add_argument("-o", "--out", dest="output", default="tubes_export.fasta", help="Output .fasta path")
+    p_expf.add_argument("-o", "--output", "--out", dest="output", default="tubes_export.fasta", help="Output .fasta path")
     p_expf.add_argument("--box-label", default=None, help="Filter by box label")
     p_expf.add_argument("--type", dest="sample_type", default=None, help="Filter by sample type")
     p_expf.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
@@ -1988,7 +2587,7 @@ def register_inventory_subparsers(
 
     p_expp = tube_sub.add_parser("export-profile", parents=[common], help="Export tubes in Benchling CSV, Quartzy CSV, or generic_tsv format")
     p_expp.add_argument("--profile", choices=["benchling", "quartzy", "generic_tsv"], default="benchling", help="External ELN / inventory profile")
-    p_expp.add_argument("-o", "--out", dest="output", default="inventory_profile.csv", help="Output .csv or .tsv path")
+    p_expp.add_argument("-o", "--output", "--out", dest="output", default="inventory_profile.csv", help="Output .csv or .tsv path")
     p_expp.add_argument("--box-label", default=None, help="Filter by box label")
     p_expp.add_argument("--type", dest="sample_type", default=None, help="Filter by sample type")
     p_expp.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
@@ -2014,6 +2613,8 @@ def register_inventory_subparsers(
     p_ql.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
     p_ql.add_argument("--db", default=None, help="Optional SQLite resource registry path")
     p_ql.add_argument("--config", default=None, help="Optional user_config.json path")
+    p_ql.add_argument("--create-box", action="store_true", help="Create missing box without confirmation")
+    p_ql.add_argument("--audit-log", default=None, help="Optional JSONL audit log override")
     _add_json_flags(p_ql)
 
     p_cl = tube_sub.add_parser("clone", parents=[common], help="Duplicate an existing tube into the next free slot with overrides")
@@ -2022,6 +2623,7 @@ def register_inventory_subparsers(
     p_cl.add_argument("--cycle", default=None, help="Override cycle number")
     p_cl.add_argument("--notes", default=None, help="Override notes")
     p_cl.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_cl.add_argument("--audit-log", default=None, help="Optional JSONL audit log override")
     _add_json_flags(p_cl)
 
     p_al = tube_sub.add_parser("alerts", parents=[common], help="Scan inventory for expired, expiring, low-volume, F/T, duplicate, and alumni handoff alerts")
@@ -2035,6 +2637,15 @@ def register_inventory_subparsers(
     p_un.add_argument("--inventory", default=None, help="Target JSON inventory path to restore")
     p_un.add_argument("--snapshot-dir", default=None, help="Optional snapshot directory override")
     _add_json_flags(p_un)
+
+    p_undo = tube_sub.add_parser("undo", parents=[common], help="Undo the most recent consume, move, add, quick-log, clone, or seq delete action")
+    p_undo.add_argument("--inventory", default=None, help="Target JSON inventory path to restore")
+    p_undo.add_argument("--audit-log", default=None, help="Optional JSONL audit log override")
+    p_undo.add_argument("--seq-store", default=None, help="Optional sequences.json store override for undoing seq delete")
+    p_undo.add_argument("--snapshot-dir", default=None, help="Optional snapshot directory fallback")
+    p_undo.add_argument("--db", default=None, help="Optional SQLite resource registry path")
+    p_undo.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+    _add_json_flags(p_undo)
 
     p_im = tube_sub.add_parser("init-manifest", parents=[common], help="Generate a starter boxes_manifest.csv for mass box generation")
     p_im.add_argument("-o", "--output", default="boxes_manifest.csv", help="Output CSV manifest path")
@@ -2050,11 +2661,12 @@ def register_inventory_subparsers(
 
     p_dl = tube_sub.add_parser("dilute-from-tube", parents=[common], help="Bridge tube stock concentration into C1*V1=C2*V2 working reaction setup")
     p_dl.add_argument("--tube-id", required=True, help="Source tube ID")
-    p_dl.add_argument("--target-conc", type=float, required=True, help="Target working concentration value")
+    p_dl.add_argument("--target-conc", required=True, help="Target concentration (number or with unit, e.g. '1 uM', '10')")
     p_dl.add_argument("--target-unit", default=None, help="Target concentration unit (defaults to stock unit)")
-    p_dl.add_argument("--final-vol-ul", type=float, required=True, help="Final reaction / working volume (uL)")
+    p_dl.add_argument("--final-vol-ul", required=True, help="Final reaction volume (uL or unit-suffixed, e.g. '100 uL', '1 mL')")
     p_dl.add_argument("--consume", action="store_true", help="Automatically deduct computed stock volume from tube")
     p_dl.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_dl.add_argument("--audit-log", default=None, help="Optional JSONL audit log override")
     _add_json_flags(p_dl)
 
     p_vis = tube_sub.add_parser("visualize", parents=[common], help="Generate offline interactive HTML or PNG visual cold-chain map")
@@ -2142,7 +2754,8 @@ def register_inventory_subparsers(
     _add_json_flags(p_rimp)
 
     p_rsch = reg_sub.add_parser("search", parents=[common], help="Search unified catalog across acronyms, sequences, proteins, and compositions")
-    p_rsch.add_argument("--query", default="", help="Free-text query")
+    p_rsch.add_argument("query_pos", nargs="?", default="", help="Free-text query")
+    p_rsch.add_argument("--query", dest="query_flag", default=None, help="Optional explicit free-text query")
     p_rsch.add_argument("--category", default=None, help="Filter by category")
     p_rsch.add_argument("--db", default=None, help="Optional SQLite registry path")
     _add_json_flags(p_rsch)
@@ -2203,6 +2816,7 @@ def register_inventory_subparsers(
     p_uml.add_argument("--successor", default=None, help="New steward user_id/name to inherit ownership")
     p_uml.add_argument("--inventory", default=None, help="Optional tube_inventory.json to update cleanly")
     p_uml.add_argument("--db", default=None, help="Optional SQLite registry path")
+    p_uml.add_argument("-y", "--yes", action="store_true", help="Confirm alumni status & communal promotion without interactive prompt")
     _add_json_flags(p_uml)
 
     # 4. Top-level `biolabcalc search ...`

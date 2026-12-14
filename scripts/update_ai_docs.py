@@ -25,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Known subcommand mapping metadata
 SUBCOMMAND_METADATA = {
+    "start": ("biolabcalc.cli", "handle_start", "print_quick_start_menu, handle_start"),
     "dilute": ("biolabcalc.easy", "handle_dilute", "dilute(c1, c2, v2)"),
     "wizard": ("biolabcalc.cli", "handle_wizard", "run_wizard()"),
     "interactive": ("biolabcalc.cli", "handle_wizard", "run_wizard() (alias for wizard)"),

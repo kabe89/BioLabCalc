@@ -7,12 +7,18 @@
   --bg: #FFFFFF;
   --surface: #F8FAFC;
   --ink: #0F172A;
-  --ink-muted: #64748B;
+  --ink-muted: #3B4554;
   --hairline: #E2E8F0;
-  --accent: #1D4ED8;
-  --accent-soft: rgba(29, 78, 216, 0.08);
-  --danger: #DC2626;
-  --ok: #16A34A;
+  --accent: #1640B0;
+  --accent-soft: rgba(22, 64, 176, 0.08);
+  --danger: #9B1212;
+  --ok: #0B5D2A;
+  --warn: #7C3D00;
+  --readonly-bg: #F1F5F9;
+  --readonly-ink: #0F172A;
+  --tooltip-bg: #0F172A;
+  --tooltip-ink: #F8FAFC;
+  --focus-ring: #1640B0;
   --font-scale: 1.0;
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -24,36 +30,54 @@
   --bg: #0F172A;
   --surface: #1E293B;
   --ink: #F8FAFC;
-  --ink-muted: #94A3B8;
+  --ink-muted: #CBD5E1;
   --hairline: #334155;
-  --accent: #38BDF8;
-  --accent-soft: rgba(56, 189, 248, 0.12);
-  --danger: #EF4444;
-  --ok: #22C55E;
+  --accent: #7DD3FC;
+  --accent-soft: rgba(125, 211, 252, 0.14);
+  --danger: #FCA5A5;
+  --ok: #86EFAC;
+  --warn: #FCD34D;
+  --readonly-bg: #1E293B;
+  --readonly-ink: #F8FAFC;
+  --tooltip-bg: #F8FAFC;
+  --tooltip-ink: #0F172A;
+  --focus-ring: #7DD3FC;
 }
 
 [data-theme="bench-paper"] {
   --bg: #FAF9F6;
   --surface: #F3F0E6;
   --ink: #1C1917;
-  --ink-muted: #78716C;
+  --ink-muted: #4A443F;
   --hairline: #E7E5E4;
-  --accent: #166534;
-  --accent-soft: rgba(22, 101, 52, 0.08);
-  --danger: #B91C1C;
-  --ok: #15803D;
+  --accent: #124E27;
+  --accent-soft: rgba(18, 78, 39, 0.08);
+  --danger: #8E1212;
+  --ok: #0F5C2D;
+  --warn: #7A3B00;
+  --readonly-bg: #F3F0E6;
+  --readonly-ink: #1C1917;
+  --tooltip-bg: #1C1917;
+  --tooltip-ink: #FAF9F6;
+  --focus-ring: #124E27;
 }
 
 [data-theme="colorblind-safe"] {
   --bg: #FFFFFF;
   --surface: #F0F4F8;
   --ink: #111111;
-  --ink-muted: #555555;
+  --ink-muted: #3A3A3A;
   --hairline: #D0D7DE;
-  --accent: #D55E00; /* Okabe-Ito Vermilion */
-  --accent-soft: rgba(213, 94, 0, 0.10);
-  --danger: #CC79A7; /* Okabe-Ito Reddish Purple */
-  --ok: #009E73;     /* Okabe-Ito Bluish Green */
+  --accent: #823500; /* Okabe-Ito Deep Vermilion >= 7.0:1 AAA */
+  --accent-soft: rgba(130, 53, 0, 0.10);
+  --danger: #7D2258; /* Okabe-Ito Deep Purple >= 8.1:1 AAA */
+  --ok: #005A40;     /* Okabe-Ito Deep Bluish Green >= 8.0:1 AAA */
+  --warn: #6B4200;   /* AAA contrast Amber */
+  --readonly-bg: #F0F4F8;
+  --readonly-ink: #111111;
+  --tooltip-bg: #111111;
+  --tooltip-ink: #FFFFFF;
+  --focus-ring: #823500;
 }
 
 /* Hairline helper classes */

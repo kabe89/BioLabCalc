@@ -319,6 +319,7 @@ class TestTubeUsability(unittest.TestCase):
                 "50",
                 "--box-label",
                 "PrimerBox",
+                "--create-box",
                 "--slot",
                 "A1",
                 "--inventory",
