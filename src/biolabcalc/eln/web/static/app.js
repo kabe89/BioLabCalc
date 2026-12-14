@@ -1013,11 +1013,11 @@ export class AppController {
       this.spectrumViewer.render();
     }
 
-    if (tabName === 'freezer' && !this.freezerGrid) {
+    if (tabName === 'freezer') {
       const gridContainer = document.getElementById('freezer-grid-container');
       const vizContainer = document.getElementById('freezer-visualizer-root');
       const drawerEl = document.getElementById('tube-lineage-drawer');
-      if (gridContainer) {
+      if (gridContainer && !this.freezerGrid) {
         this.freezerGrid = new FreezerGrid(gridContainer, {
           drawerElement: drawerEl,
           boxDimensions: '9x9',
@@ -2071,6 +2071,21 @@ Combined pool yield calculated at [[UNCERTAIN:id="ocr_5" text="19.25 mg" conf=0.
           boxDimensions: '9x9',
           apiClient: this.apiClient,
           loadDemo: this.demoLoaded
+        });
+      }
+    }
+    if (!this.freezerVisualizer) {
+      const vizContainer = document.getElementById('freezer-visualizer-root');
+      if (vizContainer) {
+        this.freezerVisualizer = new FreezerVisualizer(vizContainer, {
+          apiClient: this.apiClient,
+          freezerGrid: this.freezerGrid,
+          loadDemo: this.demoLoaded,
+          onBoxSelected: (boxId) => {
+            if (this.freezerGrid && typeof this.freezerGrid.hydrateFromBackend === 'function') {
+              this.freezerGrid.hydrateFromBackend(boxId).catch(() => {});
+            }
+          }
         });
       }
     }

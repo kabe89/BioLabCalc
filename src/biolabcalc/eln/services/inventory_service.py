@@ -38,6 +38,7 @@ from ...inventory_visualizer import (
     compute_tube_volume_gauge,
     normalize_unit_type,
     render_inventory_workbench_html,
+    resolve_container_asset,
     resolve_unit_asset,
 )
 from ...lab_profiles import (
@@ -1508,7 +1509,7 @@ class InventoryService:
                 "transferred_boxes": len(box_map),
             }
 
-    def get_visual_analytics(self, theme: str = "minimal-light") -> Dict[str, Any]:
+    def get_visual_analytics(self, theme: str = "minimal-light", tube_id: Optional[str] = None) -> Dict[str, Any]:
         """Compute quantitative burn-down, freezer-fossil age buckets, F/T risk, and 30/60/90d expiry + SVGs."""
         with self._lock:
             self._sync_store()
@@ -1517,7 +1518,7 @@ class InventoryService:
         ft = compute_freeze_thaw_risk_matrix(inv)
         expiry = compute_expiry_horizon(inv)
         forecasts = [asdict(compute_burndown_forecast(t)) for t in inv.tubes[:25]]
-        charts = render_analytics_svg_bundle(inv, theme=theme)
+        charts = render_analytics_svg_bundle(inv, theme=theme, tube_id=tube_id)
         return {
             "theme": theme,
             "fossil": asdict(fossil),
@@ -2658,6 +2659,7 @@ class InventoryService:
                                 "box_label": box.box_label or box.name,
                                 "name": box.name,
                                 "box_type": box.box_type,
+                                "container_asset": resolve_container_asset(box.box_type),
                                 "rows": box.row_count,
                                 "cols": box.col_count,
                                 "color_tag": box.color_tag,
@@ -2746,6 +2748,7 @@ class InventoryService:
                             "box_label": box.box_label or box.name,
                             "name": box.name,
                             "box_type": box.box_type,
+                            "container_asset": resolve_container_asset(box.box_type),
                             "rows": box.row_count,
                             "cols": box.col_count,
                             "color_tag": box.color_tag,

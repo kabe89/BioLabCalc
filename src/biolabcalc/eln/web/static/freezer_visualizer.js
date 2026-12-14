@@ -169,6 +169,20 @@ export class FreezerVisualizer {
   _bottleAssetForTube(tubeType = '') {
     const low = String(tubeType || '').toLowerCase();
     if (low.includes('carboy')) return 'vessel_carboy_half_50.svg';
+    if (low.includes('amber')) return 'vessel_amber_bottle_half_50.svg';
+    if (low.includes('cuvette') || low.includes('quartz')) return 'vessel_glass_cuvette_half_50.svg';
+    if (low.includes('nmr')) return 'vessel_nmr_tube_half_50.svg';
+    if (low.includes('scintillation') || low.includes('hplc')) return 'vessel_scintillation_vial_half_50.svg';
+    if (low.includes('t25') || low.includes('t75') || low.includes('t175') || low.includes('culture flask')) {
+      return 'vessel_culture_flask_t75_half_50.svg';
+    }
+    if (low.includes('erlenmeyer') || low.includes('baffled') || low.includes('shake flask')) {
+      return 'vessel_erlenmeyer_shaker_half_50.svg';
+    }
+    if (low.includes('0.2') && low.includes('pcr')) return 'vessel_02ml_pcr_half_50.svg';
+    if (low.includes('0.5') && low.includes('micro')) return 'vessel_05ml_microfuge_half_50.svg';
+    if (low.includes('1.5') && low.includes('micro')) return 'vessel_15ml_microfuge_half_50.svg';
+    if (low.includes('2.0') || low.includes('cryovial')) return 'vessel_20ml_cryovial_half_50.svg';
     if (low.includes('50') && low.includes('conical')) return 'vessel_50ml_conical_half_50.svg';
     if (low.includes('15') && low.includes('conical')) return 'vessel_15ml_conical_half_50.svg';
     if (low.includes('100 ml') || low.includes('250 ml')) return 'vessel_100ml_bottle_half_50.svg';
@@ -186,8 +200,74 @@ export class FreezerVisualizer {
     }, 180);
   }
 
+  _ensureShell() {
+    if (!this.container) return;
+    let stageEl = this.container.querySelector('#visualizer-content');
+    let searchEl = this.container.querySelector('#viz-global-search-input');
+    if (stageEl && searchEl) return;
+
+    this.container.innerHTML = `
+      <div class="viz-nav-header no-print">
+        <nav class="viz-breadcrumbs" aria-label="Cold-Chain Spatial Breadcrumbs"></nav>
+        <div class="viz-search-wrap">
+          <input id="viz-global-search-input" type="search" class="viz-search-input"
+            placeholder="Find across all freezers, shelves, boxes..."
+            value="${this._escapeHtml(this.searchQuery)}"
+            aria-label="Global Cold-Chain Visual Search" />
+          <span id="viz-match-pill-slot"></span>
+        </div>
+      </div>
+      <div id="visualizer-content" class="viz-stage"></div>
+    `;
+
+    searchEl = this.container.querySelector('#viz-global-search-input');
+    if (searchEl) {
+      searchEl.addEventListener('input', (ev) => this._handleSearchInput(ev.target.value));
+    }
+  }
+
+  _bindStageAndCrumbEvents() {
+    if (!this.container) return;
+    this.container.querySelectorAll('[data-crumb="root"]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.activeUnitId = null;
+        this.activeUnitLayout = null;
+        this.activeRackName = null;
+        this.activeBoxLabel = null;
+        this.render();
+      });
+    });
+
+    this.container.querySelectorAll('[data-crumb="unit"]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.activeRackName = null;
+        this.activeBoxLabel = null;
+        this.render();
+      });
+    });
+
+    const stageEl = this.container.querySelector('#visualizer-content') || this.container;
+    stageEl.querySelectorAll('[data-open-unit-id]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const uid = card.getAttribute('data-open-unit-id');
+        if (uid) this.openUnit(uid).catch(() => {});
+      });
+    });
+
+    stageEl.querySelectorAll('[data-select-box-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bid = btn.getAttribute('data-select-box-id');
+        const blabel = btn.getAttribute('data-select-box-label') || bid;
+        const btype = btn.getAttribute('data-select-box-type') || '9x9';
+        this.activeRackName = btn.getAttribute('data-rack-name') || this.activeRackName;
+        this.selectBox({ box_id: bid, box_label: blabel, box_type: btype });
+      });
+    });
+  }
+
   render() {
     if (!this.container) return;
+    this._ensureShell();
     const summary = this.summary;
     const units = (summary && Array.isArray(summary.units)) ? summary.units : [];
     const activeLayout = this.activeUnitLayout;
@@ -213,65 +293,26 @@ export class FreezerVisualizer {
       ? summary.matching_tube_ids.length
       : 0;
 
-    let bodyHtml = '';
-    if (activeLayout && this.activeUnitId) {
-      bodyHtml = this._renderElevationView(activeLayout);
-    } else {
-      bodyHtml = this._renderFacilityView(units);
+    const crumbsEl = this.container.querySelector('.viz-breadcrumbs');
+    if (crumbsEl) crumbsEl.innerHTML = breadcrumbs.join('');
+
+    const matchSlotEl = this.container.querySelector('#viz-match-pill-slot');
+    if (matchSlotEl) {
+      matchSlotEl.innerHTML = this.searchQuery
+        ? `<span class="viz-match-pill">${totalMatches} match${totalMatches === 1 ? '' : 'es'}</span>`
+        : '';
     }
 
-    this.container.innerHTML = `
-      <div class="viz-nav-header no-print">
-        <nav class="viz-breadcrumbs" aria-label="Cold-Chain Spatial Breadcrumbs">
-          ${breadcrumbs.join('')}
-        </nav>
-        <div class="viz-search-wrap">
-          <input id="viz-global-search-input" type="search" class="viz-search-input"
-            placeholder="Find across all freezers, shelves, boxes..."
-            value="${this._escapeHtml(this.searchQuery)}"
-            aria-label="Global Cold-Chain Visual Search" />
-          ${this.searchQuery
-            ? `<span class="viz-match-pill">${totalMatches} match${totalMatches === 1 ? '' : 'es'}</span>`
-            : ''}
-        </div>
-      </div>
-      <div class="viz-stage">
-        ${bodyHtml}
-      </div>
-    `;
+    const bodyHtml = (activeLayout && this.activeUnitId)
+      ? this._renderElevationView(activeLayout)
+      : this._renderFacilityView(units);
 
-    const rootCrumb = this.container.querySelector('[data-crumb="root"]');
-    if (rootCrumb) {
-      rootCrumb.addEventListener('click', () => {
-        this.activeUnitId = null;
-        this.activeUnitLayout = null;
-        this.activeRackName = null;
-        this.activeBoxLabel = null;
-        this.render();
-      });
+    const stageEl = this.container.querySelector('#visualizer-content');
+    if (stageEl) {
+      stageEl.innerHTML = bodyHtml;
     }
 
-    const searchEl = this.container.querySelector('#viz-global-search-input');
-    if (searchEl) {
-      searchEl.addEventListener('input', (ev) => this._handleSearchInput(ev.target.value));
-    }
-
-    this.container.querySelectorAll('[data-open-unit-id]').forEach((card) => {
-      card.addEventListener('click', () => {
-        const uid = card.getAttribute('data-open-unit-id');
-        if (uid) this.openUnit(uid).catch(() => {});
-      });
-    });
-
-    this.container.querySelectorAll('[data-select-box-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const bid = btn.getAttribute('data-select-box-id');
-        const blabel = btn.getAttribute('data-select-box-label') || bid;
-        const btype = btn.getAttribute('data-select-box-type') || '9x9';
-        this.activeRackName = btn.getAttribute('data-rack-name') || this.activeRackName;
-        this.selectBox({ box_id: bid, box_label: blabel, box_type: btype });
-      });
-    });
+    this._bindStageAndCrumbEvents();
   }
 
   _renderFacilityView(units) {
@@ -367,6 +408,7 @@ export class FreezerVisualizer {
           `;
         }
 
+        const boxAssetUrl = `/static/assets/inventory/containers/${this._escapeHtml(box.container_asset || 'box_cryo_9x9_blue.svg')}`;
         return `
           <button type="button" class="viz-box-tile"
             data-select-box-id="${this._escapeHtml(box.box_id)}"
@@ -374,7 +416,10 @@ export class FreezerVisualizer {
             data-select-box-type="${this._escapeHtml(box.box_type || '9x9')}"
             data-rack-name="${this._escapeHtml(rack.name)}">
             <div class="viz-box-tile-hdr">
-              <strong>${this._escapeHtml(box.box_label || box.name)}</strong>
+              <span style="display:inline-flex; align-items:center; gap:6px;">
+                <img src="${boxAssetUrl}" alt="" width="20" height="20" />
+                <strong>${this._escapeHtml(box.box_label || box.name)}</strong>
+              </span>
               <span class="viz-box-dim">${this._escapeHtml(box.box_type || '9x9')}</span>
             </div>
             <div class="viz-box-tile-stats">

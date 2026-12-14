@@ -200,6 +200,22 @@ VALID_TUBE_TYPES: Tuple[str, ...] = (
     "4 L carboy",
     "10 L carboy",
     "20 L carboy",
+    "100 mL amber bottle",
+    "250 mL amber bottle",
+    "10 mm quartz cuvette",
+    "1.0 mL cuvette",
+    "3.0 mL cuvette",
+    "5 mm NMR tube",
+    "2 mL HPLC vial",
+    "20 mL scintillation/HPLC vial",
+    "20 mL scintillation vial",
+    "T25 flask",
+    "T75 vented culture flask",
+    "T75 flask",
+    "T175 flask",
+    "250 mL baffled Erlenmeyer",
+    "250 mL shake flask",
+    "1 L shake flask",
 )
 
 VALID_PREP_SCALES: Tuple[str, ...] = (

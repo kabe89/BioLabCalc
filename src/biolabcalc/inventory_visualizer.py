@@ -8,11 +8,13 @@ import math
 import os
 import re
 import tempfile
+import textwrap
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .lab_profiles import VALID_QUANTITY_MODES
 from .tube_inventory import (
     FreezerBoxSpec,
     TubeInventory,
@@ -119,6 +121,7 @@ SAMPLE_TYPE_PALETTE: Dict[str, str] = {
     "Antibiotic": "#DC2626",
     "Media": "#B45309",
     "Cell Culture": "#0D9488",
+    "Cryo Grid": "#0284C7",
     "Small Molecule": "#DB2777",
     "Other": "#6B7280",
 }
@@ -149,6 +152,7 @@ OKABE_ITO_SAMPLE_PALETTE: Dict[str, str] = {
     "Antibiotic": "#D55E00",
     "Media": "#E69F00",
     "Cell Culture": "#009E73",
+    "Cryo Grid": "#56B4E9",
     "Small Molecule": "#CC79A7",
     "Other": "#64748B",
 }
@@ -197,6 +201,8 @@ class TubeVolumeGauge:
     is_communal: bool = False
     is_search_match: bool = False
     box_id: Optional[str] = None
+    quantity_mode: str = "volume_ul"
+    quantity_display: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "status_flags", tuple(self.status_flags or ()))
@@ -215,6 +221,7 @@ class BoxVisualSummary:
     storage_temp: str = "-80C"
     freezer_name: str = "Freezer 1"
     rack_or_shelf: Optional[str] = None
+    container_asset: str = "box_cryo_9x9_blue.svg"
     occupied_slots: int = 0
     total_slots: int = 81
     occupancy_pct: float = 0.0
@@ -223,10 +230,25 @@ class BoxVisualSummary:
     depleted_count: int = 0
     total_volume_ul: float = 0.0
     matching_count: int = 0
+    matching_tube_ids: Tuple[str, ...] = ()
     gauges: Tuple[TubeVolumeGauge, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "matching_tube_ids", tuple(self.matching_tube_ids or ()))
         object.__setattr__(self, "gauges", tuple(self.gauges or ()))
+
+
+@dataclass(frozen=True)
+class RackVisualSummary:
+    """Immutable shelf-ordered rack grouping of BoxVisualSummary nodes."""
+
+    rack_id: str
+    name: str
+    shelf_level: int = 1
+    boxes: Tuple[BoxVisualSummary, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "boxes", tuple(self.boxes or ()))
 
 
 @dataclass(frozen=True)
@@ -251,10 +273,18 @@ class UnitVisualSummary:
     depleted_count: int = 0
     alumni_count: int = 0
     matching_count: int = 0
+    matching_tube_ids: Tuple[str, ...] = ()
     boxes: Tuple[BoxVisualSummary, ...] = ()
+    racks: Tuple[RackVisualSummary, ...] = ()
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "boxes", tuple(self.boxes or ()))
+        object.__setattr__(self, "matching_tube_ids", tuple(self.matching_tube_ids or ()))
+        racks_tuple = tuple(self.racks or ())
+        boxes_tuple = tuple(self.boxes or ())
+        if not boxes_tuple and racks_tuple:
+            boxes_tuple = tuple(b for rk in racks_tuple for b in rk.boxes)
+        object.__setattr__(self, "boxes", boxes_tuple)
+        object.__setattr__(self, "racks", racks_tuple)
 
 
 @dataclass(frozen=True)
@@ -463,7 +493,7 @@ def _infer_freeze_thaw_risk(ft_cycles: int, max_ft: Optional[int], sample_type: 
         limit = int(max_ft)
     else:
         st = (sample_type or "").lower()
-        limit = 3 if ("rna" in st or "aptamer" in st or "enzyme" in st or "antibody" in st) else 10
+        limit = 3 if ("rna" in st or "aptamer" in st or "enzyme" in st or "antibody" in st or "protein" in st) else 10
     ratio = float(ft_cycles) / float(limit)
     if ft_cycles >= limit:
         return "critical", limit
@@ -498,12 +528,53 @@ def _tube_matches_query(tube: TubeRecord, query: str) -> bool:
     return text_matches_lab_query(query, hay)
 
 
+def _format_quantity_display(
+    tube: TubeRecord,
+    fill_frac: float,
+    quantity_mode: str,
+) -> str:
+    mode = quantity_mode if quantity_mode in VALID_QUANTITY_MODES else "volume_ul"
+    cf_dict = dict(tube.custom_fields) if tube.custom_fields else {}
+    if mode == "qualitative_only":
+        return "In Stock" if (tube.volume_ul or 0.0) > 0.0 else "Empty"
+    if mode == "aliquot_count":
+        cnt = cf_dict.get("aliquot_count")
+        if cnt is not None:
+            return f"{cnt} aliquots"
+        return f"{int(round(fill_frac * 100))}% stock"
+    if mode == "mass_mg":
+        mass_val = cf_dict.get("mass_mg")
+        if mass_val is not None:
+            return f"{mass_val} mg"
+        if tube.concentration_value is not None and tube.volume_ul is not None:
+            u = (tube.concentration_unit or "").strip().lower()
+            if u == "mg/ml":
+                mg = float(tube.concentration_value) * (float(tube.volume_ul) / 1000.0)
+                return f"{mg:.3g} mg"
+    if mode == "activity_units":
+        u_val = cf_dict.get("activity_units")
+        if u_val is not None:
+            return f"{u_val} U"
+        if tube.concentration_value is not None and tube.volume_ul is not None:
+            cu = (tube.concentration_unit or "").strip().lower()
+            if cu in ("u/ul", "u/µl"):
+                return f"{float(tube.concentration_value) * float(tube.volume_ul):.4g} U"
+    if mode == "cell_count":
+        cells = cf_dict.get("cell_count")
+        if cells is not None:
+            return f"{cells} cells"
+    return f"{tube.volume_ul:g} uL" if tube.volume_ul is not None else "volume unknown"
+
+
 def compute_tube_volume_gauge(
     tube: TubeRecord,
     low_vol_threshold_ul: Optional[float] = None,
     query: str = "",
+    quantity_mode: str = "volume_ul",
 ) -> TubeVolumeGauge:
     """Compute pure TEA TubeVolumeGauge state for a single TubeRecord."""
+    if quantity_mode not in VALID_QUANTITY_MODES:
+        raise ValueError(f"Unsupported quantity_mode {quantity_mode!r}; expected one of {VALID_QUANTITY_MODES}")
     base_asset, nominal_ul, dead_ul, default_low_ul = resolve_vessel_spec(tube.tube_type)
     low_floor = float(low_vol_threshold_ul) if low_vol_threshold_ul is not None else default_low_ul
 
@@ -568,6 +639,8 @@ def compute_tube_volume_gauge(
         is_communal=tube.is_communal,
         is_search_match=_tube_matches_query(tube, query),
         box_id=tube.box_id,
+        quantity_mode=quantity_mode,
+        quantity_display=_format_quantity_display(tube, fill_frac, quantity_mode),
     )
 
 
@@ -609,8 +682,29 @@ def build_visual_snapshot(
         tubes_by_box["_unassigned"] = orphan_tubes
 
     # Group boxes by (freezer_name, normalized storage_temp)
+    alumni_owner_ids = set()
+    try:
+        from .lab_users import list_users
+        from .resource_registry import get_default_registry_db_path
+
+        dbp = get_default_registry_db_path()
+        if dbp and _safe_is_file(dbp):
+            for usr in list_users(db_path=dbp, alumni_only=True):
+                if getattr(usr, "user_id", None):
+                    alumni_owner_ids.add(str(usr.user_id).strip().lower())
+    except Exception:
+        alumni_owner_ids = set()
+
+    def _is_alumni_tube(t: TubeRecord) -> bool:
+        cf = dict(t.custom_fields) if t.custom_fields else {}
+        if cf.get("owner_has_left_lab"):
+            return True
+        oid = (t.owner_id or t.maker_id or "").strip().lower()
+        return bool(oid and oid in alumni_owner_ids)
+
     unit_groups: Dict[Tuple[str, str], List[BoxVisualSummary]] = {}
     unit_racks: Dict[Tuple[str, str], set] = {}
+    unit_alumni_counts: Dict[Tuple[str, str], int] = {}
 
     for box in all_box_specs:
         unit_name = box.freezer_name or "Freezer 1"
@@ -631,7 +725,9 @@ def build_visual_snapshot(
         exp_c = sum(1 for g in gauges if "EXPIRED" in g.status_flags)
         dep_c = sum(1 for g in gauges if "DEPLETED" in g.status_flags)
         tot_vol = round(sum(g.volume_ul for g in gauges if g.volume_ul and g.volume_ul > 0), 3)
-        match_c = sum(1 for g in gauges if g.is_search_match)
+        match_ids = tuple(g.tube_id for g in gauges if g.is_search_match)
+        match_c = len(match_ids)
+        unit_alumni_counts[ukey] = unit_alumni_counts.get(ukey, 0) + sum(1 for t in btubes if _is_alumni_tube(t))
 
         bsum = BoxVisualSummary(
             box_id=box.box_id,
@@ -643,6 +739,7 @@ def build_visual_snapshot(
             storage_temp=unit_temp,
             freezer_name=unit_name,
             rack_or_shelf=box.rack_or_shelf,
+            container_asset=resolve_container_asset(box.box_type),
             occupied_slots=occupied,
             total_slots=total_slots,
             occupancy_pct=occ_pct,
@@ -651,6 +748,7 @@ def build_visual_snapshot(
             depleted_count=dep_c,
             total_volume_ul=tot_vol,
             matching_count=match_c,
+            matching_tube_ids=match_ids,
             gauges=tuple(gauges),
         )
         unit_groups.setdefault(ukey, []).append(bsum)
@@ -666,11 +764,33 @@ def build_visual_snapshot(
         exp_c = sum(b.expired_count for b in bsums)
         dep_c = sum(b.depleted_count for b in bsums)
         tot_vol = round(sum(b.total_volume_ul for b in bsums), 3)
-        match_c = sum(b.matching_count for b in bsums)
+        u_match_ids = tuple(tid for b in bsums for tid in b.matching_tube_ids)
+        match_c = len(u_match_ids)
         total_alerts += low_c + exp_c + dep_c
 
         racks = unit_racks.get((uname, utemp), set())
-        uid = f"unit_{re.sub(r'[^a-z0-9]+', '_', uname.lower()).strip('_') or idx}"
+        name_slug = re.sub(r"[^a-z0-9]+", "_", uname.lower()).strip("_") or str(idx)
+        temp_slug = re.sub(r"[^a-z0-9]+", "", utemp.lower().replace("-", "minus")) or "std"
+        uid = f"unit_{name_slug}_{temp_slug}"
+
+        rack_buckets: Dict[str, List[BoxVisualSummary]] = {}
+        for b in bsums:
+            rk_name = b.rack_or_shelf or "Shelf 1"
+            rack_buckets.setdefault(rk_name, []).append(b)
+        rsums: List[RackVisualSummary] = []
+        for r_idx, (rk_name, rk_boxes) in enumerate(rack_buckets.items(), start=1):
+            lvl_match = re.search(r"(\d+)", rk_name)
+            shelf_lvl = int(lvl_match.group(1)) if lvl_match else r_idx
+            rk_slug = re.sub(r"[^a-z0-9]+", "_", rk_name.lower()).strip("_") or f"shelf_{r_idx}"
+            rsums.append(
+                RackVisualSummary(
+                    rack_id=f"{uid}_{rk_slug}",
+                    name=rk_name,
+                    shelf_level=shelf_lvl,
+                    boxes=tuple(rk_boxes),
+                )
+            )
+        rsums.sort(key=lambda r: (r.shelf_level, r.name))
 
         unit_summaries.append(
             UnitVisualSummary(
@@ -690,9 +810,11 @@ def build_visual_snapshot(
                 low_vol_count=low_c,
                 expired_count=exp_c,
                 depleted_count=dep_c,
-                alumni_count=0,
+                alumni_count=unit_alumni_counts.get((uname, utemp), 0),
                 matching_count=match_c,
+                matching_tube_ids=u_match_ids,
                 boxes=tuple(bsums),
+                racks=tuple(rsums),
             )
         )
 
@@ -743,7 +865,10 @@ def render_tube_svg(gauge: TubeVolumeGauge, colorblind_safe: bool = False) -> st
         base_asset, _, _, _ = resolve_vessel_spec(gauge.tube_type)
         raw_svg = _load_packaged_svg("vessels", base_asset)
 
-    fill_hex = _sample_color_hex(gauge, colorblind_safe=colorblind_safe)
+    std_hex = _sample_color_hex(gauge, colorblind_safe=False)
+    cb_hex = _sample_color_hex(gauge, colorblind_safe=True)
+    fill_hex = cb_hex if colorblind_safe else std_hex
+    style_vars = f"--blc-std:{std_hex};--blc-cb:{cb_hex};fill:var(--blc-liquid-fill, {fill_hex});"
     pct = int(round(max(0.0, min(1.0, gauge.fill_fraction)) * 100.0))
     raw_name = gauge.sample_name or gauge.tube_id or "Sample"
     vol_str = f"{gauge.volume_ul:g} uL" if gauge.volume_ul is not None else "volume unknown"
@@ -764,8 +889,8 @@ def render_tube_svg(gauge: TubeVolumeGauge, colorblind_safe: bool = False) -> st
             f"<title>{esc_aria_text}</title>"
             f'<rect x="24" y="24" width="32" height="76" rx="8" fill="#F8FAFC" stroke="#1E293B" stroke-width="1.5"/>'
             f'<g class="liquid-layer">'
-            f'<rect class="liquid-body" x="25" y="{y_top:.2f}" width="30" height="{h:.2f}" fill="{fill_hex}" fill-opacity="0.85"/>'
-            f'<ellipse class="liquid-meniscus" cx="40.0" cy="{y_top:.2f}" rx="15.0" ry="2.0" fill="{fill_hex}"/>'
+            f'<rect class="liquid-body blc-sample-liquid" x="25" y="{y_top:.2f}" width="30" height="{h:.2f}" fill="{fill_hex}" data-std-fill="{std_hex}" data-cb-fill="{cb_hex}" style="{style_vars}" fill-opacity="0.85"/>'
+            f'<ellipse class="liquid-meniscus blc-sample-liquid" cx="40.0" cy="{y_top:.2f}" rx="15.0" ry="2.0" fill="{fill_hex}" data-std-fill="{std_hex}" data-cb-fill="{cb_hex}" style="{style_vars}"/>'
             f"</g></svg>"
         )
 
@@ -797,10 +922,22 @@ def render_tube_svg(gauge: TubeVolumeGauge, colorblind_safe: bool = False) -> st
             else:
                 elem.attrib["y"] = f"{y_top:.2f}"
                 elem.attrib["height"] = f"{max(0.0, (y_empty - y_top) + 8.0):.2f}"
+            if "blc-sample-liquid" not in cls_list:
+                cls_list.append("blc-sample-liquid")
+                elem.attrib["class"] = " ".join(cls_list)
             elem.attrib["fill"] = fill_hex
+            elem.attrib["data-std-fill"] = std_hex
+            elem.attrib["data-cb-fill"] = cb_hex
+            elem.attrib["style"] = style_vars
         elif "liquid-meniscus" in cls_list or "liquid-meniscus-back" in cls_list:
             elem.attrib["cy"] = f"{y_top:.2f}"
+            if "blc-sample-liquid" not in cls_list:
+                cls_list.append("blc-sample-liquid")
+                elem.attrib["class"] = " ".join(cls_list)
             elem.attrib["fill"] = fill_hex
+            elem.attrib["data-std-fill"] = std_hex
+            elem.attrib["data-cb-fill"] = cb_hex
+            elem.attrib["style"] = style_vars
 
     return ET.tostring(root, encoding="unicode")
 
@@ -879,10 +1016,12 @@ def render_inventory_workbench_html(
                     f"</div></article>"
                 )
 
+            container_svg = _load_packaged_svg("containers", box.container_asset or resolve_container_asset(box.box_type))
             box_sections.append(
-                f'<section class="blc-box-card" data-box-id="{html.escape(box.box_id, quote=True)}">'
+                f'<section class="blc-box-card" data-box-id="{html.escape(box.box_id, quote=True)}" data-container-asset="{html.escape(box.container_asset, quote=True)}">'
                 f'<header class="blc-box-hdr">'
-                f'<h3>{html.escape(box.box_label)} ({html.escape(box.box_type)})</h3>'
+                f'<span class="blc-box-title-wrap"><span class="blc-container-icon">{container_svg}</span>'
+                f'<h3>{html.escape(box.box_label)} ({html.escape(box.box_type)})</h3></span>'
                 f'<span>{box.occupied_slots}/{box.total_slots} slots ({box.occupancy_pct:.1f}%)</span>'
                 f"</header>"
                 f'<div class="blc-tube-grid">{"".join(tube_cards) or "<p class=muted>No tubes logged</p>"}</div>'
@@ -922,6 +1061,10 @@ body {{ font-family: var(--font-sans, sans-serif); background: var(--bg); color:
 .blc-unit-icon svg {{ width: 64px; height: auto; display: block; }}
 .blc-box-card {{ border: 1px solid var(--hairline); border-radius: 6px; padding: 12px; background: var(--bg); margin-bottom: 12px; }}
 .blc-box-hdr {{ display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid var(--hairline); padding-bottom: 6px; margin-bottom: 10px; }}
+.blc-box-title-wrap {{ display: inline-flex; align-items: center; gap: 8px; }}
+.blc-container-icon svg {{ width: 24px; height: 24px; display: block; }}
+.blc-sample-liquid {{ --blc-liquid-fill: var(--blc-std); }}
+[data-theme="colorblind-safe"] .blc-sample-liquid {{ --blc-liquid-fill: var(--blc-cb) !important; }}
 .blc-tube-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }}
 .blc-tube-card {{ display: flex; gap: 10px; align-items: center; border: 1px solid var(--hairline); border-radius: 4px; padding: 8px; background: var(--surface); }}
 .blc-tube-svg svg {{ width: 44px; height: 62px; display: block; }}
@@ -962,13 +1105,29 @@ function filterTubes(q) {{
     cards[i].style.display = (!needle || hay.indexOf(needle) !== -1) ? '' : 'none';
   }}
 }}
+function applySampleThemePalette(themeName) {{
+  var isCb = (themeName === 'colorblind-safe');
+  var nodes = document.querySelectorAll('.blc-sample-liquid');
+  for (var i = 0; i < nodes.length; i++) {{
+    var col = isCb ? nodes[i].getAttribute('data-cb-fill') : nodes[i].getAttribute('data-std-fill');
+    if (col) {{
+      nodes[i].setAttribute('fill', col);
+      nodes[i].style.setProperty('--blc-liquid-fill', col);
+    }}
+  }}
+}}
 function toggleOkabeIto() {{
   var cur = document.documentElement.getAttribute('data-theme');
   var nxt = (cur === 'colorblind-safe') ? 'minimal-light' : 'colorblind-safe';
   document.documentElement.setAttribute('data-theme', nxt);
   var sel = document.getElementById('blcTheme');
   if (sel) sel.value = nxt;
+  applySampleThemePalette(nxt);
 }}
+(function() {{
+  var sel = document.getElementById('blcTheme');
+  if (sel) sel.addEventListener('change', function() {{ applySampleThemePalette(this.value); }});
+}})();
 </script>
 </body>
 </html>
@@ -985,6 +1144,26 @@ def save_interactive_inventory_html(
     snapshot = build_visual_snapshot(inventory, theme=theme, query=query)
     html_text = render_inventory_workbench_html(snapshot, theme=theme)
     return _atomic_write_text(output_path, html_text)
+
+
+def _row_index_to_alpha(idx: int) -> str:
+    """Convert 0-based row index to Excel-style alpha label (0->A, 25->Z, 26->AA)."""
+    n = int(idx)
+    if n < 0:
+        return "A"
+    out: List[str] = []
+    while True:
+        n, rem = divmod(n, 26)
+        out.append(chr(65 + rem))
+        if n == 0:
+            break
+        n -= 1
+    return "".join(reversed(out))
+
+
+def _normalize_slot_coord(slot: Optional[str]) -> str:
+    clean = (slot or "").strip().upper()
+    return re.sub(r"^([A-Z]+)0+(\d+)$", r"\1\2", clean)
 
 
 def export_box_map_png(
@@ -1006,7 +1185,7 @@ def export_box_map_png(
     rows = max(1, int(box_summary.rows))
     cols = max(1, int(box_summary.cols))
     gauges_by_slot: Dict[str, TubeVolumeGauge] = {
-        (g.slot or "").strip().upper(): g for g in box_summary.gauges if g.slot
+        _normalize_slot_coord(g.slot): g for g in box_summary.gauges if g.slot
     }
 
     target = os.path.abspath(output_path)
@@ -1024,7 +1203,7 @@ def export_box_map_png(
         ax.set_xticks([c + 0.5 for c in range(cols)])
         ax.set_xticklabels([str(c + 1) for c in range(cols)], fontsize=8)
         ax.set_yticks([r + 0.5 for r in range(rows)])
-        ax.set_yticklabels([chr(65 + r) for r in range(rows)], fontsize=8)
+        ax.set_yticklabels([_row_index_to_alpha(r) for r in range(rows)], fontsize=8)
         ax.set_title(
             f"{box_summary.box_label} ({box_summary.box_type}) · {box_summary.occupied_slots}/{box_summary.total_slots} wells",
             fontsize=11,
@@ -1032,10 +1211,10 @@ def export_box_map_png(
         )
 
         for r in range(rows):
-            row_ch = chr(65 + r)
+            row_ch = _row_index_to_alpha(r)
             for c in range(cols):
                 coord = f"{row_ch}{c + 1}"
-                g = gauges_by_slot.get(coord)
+                g = gauges_by_slot.get(_normalize_slot_coord(coord))
                 if g is not None:
                     fill_hex = _sample_color_hex(g, colorblind_safe=colorblind_safe)
                     alpha = 0.35 + 0.55 * max(0.0, min(1.0, g.fill_fraction))
@@ -1049,15 +1228,18 @@ def export_box_map_png(
                         alpha=alpha,
                     )
                     ax.add_patch(rect)
-                    label = (g.sample_name or coord)[:10]
-                    ax.text(c + 0.5, r + 0.45, label, ha="center", va="center", fontsize=6, color="#0F172A")
+                    raw_label = g.sample_name or coord
+                    wrapped = textwrap.wrap(raw_label, width=12, max_lines=2, placeholder="...")
+                    label_txt = "\n".join(wrapped) if wrapped else coord
+                    name_fs = 5.0 if (cols > 12 or len(wrapped) > 1) else 6.0
+                    ax.text(c + 0.5, r + 0.42, label_txt, ha="center", va="center", fontsize=name_fs, color="#0F172A")
                     ax.text(
                         c + 0.5,
-                        r + 0.74,
+                        r + 0.78,
                         f"{int(round(g.fill_fraction * 100))}%",
                         ha="center",
                         va="center",
-                        fontsize=5.5,
+                        fontsize=5.2,
                         color="#1E293B",
                     )
                 else:
@@ -1073,7 +1255,20 @@ def export_box_map_png(
                     ax.text(c + 0.5, r + 0.5, coord, ha="center", va="center", fontsize=6, color="#94A3B8")
 
         fig.tight_layout()
-        fig.savefig(target, format="png", dpi=180)
+        fd, tmp_png = tempfile.mkstemp(prefix=".blc_box_", suffix=".png", dir=parent or ".")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                fig.savefig(handle, format="png", dpi=180)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_png, target)
+        except Exception:
+            if os.path.exists(tmp_png):
+                try:
+                    os.remove(tmp_png)
+                except OSError:
+                    pass
+            raise
     finally:
         plt.close(fig)
     return target

@@ -681,12 +681,14 @@ def export_safe_csv_route(
 
 
 @router.get("/visual/analytics")
+@router.get("/analytics")
 def get_visual_analytics_route(
     theme: str = "minimal-light",
+    tube_id: Optional[str] = None,
     current_user: Optional[UserSession] = None,
 ) -> Dict[str, Any]:
     """Return quantitative cold-chain analytics and zero-dependency SVG charts."""
-    analytics = inventory_service.get_visual_analytics(theme=theme)
+    analytics = inventory_service.get_visual_analytics(theme=theme, tube_id=tube_id)
     return {"status": "success", "analytics": analytics}
 
 

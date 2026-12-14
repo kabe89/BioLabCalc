@@ -316,6 +316,18 @@ export class ELNApiClient {
     return this._buildUrl('/inventory/standalone-html', { theme });
   }
 
+  getInventoryAnalytics(params = {}) {
+    return this.get('/inventory/analytics', params);
+  }
+
+  getLabProfiles() {
+    return this.get('/inventory/profiles');
+  }
+
+  setActiveLabProfile(profileId) {
+    return this.put('/inventory/profiles/active', { profile_id: profileId });
+  }
+
   // ---- Sequences ----
   listSequences() {
     return this.get('/sequences');

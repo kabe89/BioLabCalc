@@ -27,6 +27,7 @@ VALID_LAYOUT_GEOMETRIES: Tuple[str, ...] = (
     "16x24",
     "cryo_puck_16",
     "ln2_cane",
+    "general_reagents",
     "freeform_shelf",
 )
 
@@ -156,6 +157,8 @@ def validate_geometry_spec(geometry: str) -> Tuple[str, int, int]:
     g = (geometry or "").strip().lower()
     if g == "freeform_shelf":
         return "freeform_shelf", 4, 4
+    if g == "general_reagents":
+        return "general_reagents", 4, 4
     if g == "cryo_puck_16":
         return "cryo_puck_16", 4, 4
     if g == "ln2_cane":

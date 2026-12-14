@@ -6,6 +6,7 @@ import datetime
 import html
 import math
 import os
+import tempfile
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -87,12 +88,14 @@ class ExpiryHorizonReport:
     within_60_days: Tuple[str, ...] = ()
     within_90_days: Tuple[str, ...] = ()
     beyond_90_days: int = 0
+    unknown_expiry: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "expired", tuple(self.expired or ()))
         object.__setattr__(self, "within_30_days", tuple(self.within_30_days or ()))
         object.__setattr__(self, "within_60_days", tuple(self.within_60_days or ()))
         object.__setattr__(self, "within_90_days", tuple(self.within_90_days or ()))
+        object.__setattr__(self, "unknown_expiry", tuple(self.unknown_expiry or ()))
 
 
 def compute_burndown_forecast(
@@ -111,10 +114,14 @@ def compute_burndown_forecast(
     daily_rate = 0.0
     if len(usage_events_ul) >= 2:
         pts = sorted((float(d), float(v)) for d, v in usage_events_ul)
-        dx = pts[-1][0] - pts[0][0]
-        dv = pts[0][1] - pts[-1][1]
-        if dx > 0 and dv > 0:
-            daily_rate = dv / dx
+        n = len(pts)
+        mean_x = sum(x for x, _ in pts) / float(n)
+        mean_y = sum(y for _, y in pts) / float(n)
+        denom = sum((x - mean_x) ** 2 for x, _ in pts)
+        if denom > 1e-12:
+            slope = sum((x - mean_x) * (y - mean_y) for x, y in pts) / denom
+            if slope < 0.0:
+                daily_rate = -slope
     elif len(usage_events_ul) == 1:
         days_e, cons = float(usage_events_ul[0][0]), float(usage_events_ul[0][1])
         if days_e > 0 and cons > 0:
@@ -130,11 +137,12 @@ def compute_burndown_forecast(
     if daily_rate > 1e-9:
         days_left = round(usable / daily_rate, 1)
         summary = f"{tube.sample_name} reaches {dead_ul:g} uL dead volume in ~{days_left:g} days"
-        proj_days = min(max(7.0, days_left * 1.25), 365.0)
+        t_mid = round(days_left * 0.5, 2)
+        t_end = round(max(t_mid, days_left), 2)
         pts_out = (
             (0.0, round(cur_vol, 3)),
-            (round(proj_days * 0.5, 2), round(max(dead_ul, cur_vol - daily_rate * proj_days * 0.5), 3)),
-            (round(days_left, 2), round(dead_ul, 3)),
+            (t_mid, round(max(dead_ul, cur_vol - daily_rate * t_mid), 3)),
+            (t_end, round(dead_ul, 3)),
         )
     else:
         days_left = None
@@ -231,22 +239,23 @@ def compute_expiry_horizon(
     inventory: TubeInventory,
     reference_date: Optional[datetime.date] = None,
 ) -> ExpiryHorizonReport:
-    """Group expiring inventory into Expired, <=30d, <=60d, <=90d, and >90d."""
+    """Group expiring inventory into Expired, <=30d, <=60d, <=90d, >90d, and Unknown."""
     today = reference_date or datetime.date.today()
     exp: List[str] = []
     d30: List[str] = []
     d60: List[str] = []
     d90: List[str] = []
     beyond = 0
+    unknown: List[str] = []
 
     for tube in inventory.tubes:
         if not tube.expiration_date:
-            beyond += 1
+            unknown.append(tube.tube_id)
             continue
         try:
             ed = datetime.date.fromisoformat(tube.expiration_date[:10])
         except ValueError:
-            beyond += 1
+            unknown.append(tube.tube_id)
             continue
         delta = (ed - today).days
         if delta < 0:
@@ -266,6 +275,7 @@ def compute_expiry_horizon(
         within_60_days=tuple(d60),
         within_90_days=tuple(d90),
         beyond_90_days=beyond,
+        unknown_expiry=tuple(unknown),
     )
 
 
@@ -308,9 +318,28 @@ def render_burndown_chart_svg(
     )
 
 
+def _select_focus_tube(inventory: TubeInventory, tube_id: Optional[str] = None) -> TubeRecord:
+    if tube_id:
+        for t in inventory.tubes:
+            if t.tube_id == tube_id:
+                return t
+    if not inventory.tubes:
+        return TubeRecord(tube_id="EMPTY", sample_name="Sample", volume_ul=0.0)
+    scored = []
+    for idx, t in enumerate(inventory.tubes):
+        cur = float(t.volume_ul if t.volume_ul is not None else 0.0)
+        consumed = max(0.0, float(t.initial_volume_ul or cur) - cur)
+        ft = int(t.freeze_thaw_cycles or 0)
+        is_active = 1 if cur > 0.0 else 0
+        scored.append(((is_active, consumed, ft, -idx), t))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored[0][1]
+
+
 def render_analytics_svg_bundle(
     inventory: TubeInventory,
     theme: str = "minimal-light",
+    tube_id: Optional[str] = None,
 ) -> Dict[str, str]:
     """Generate all 4 theme-aware inline SVG analytics panels with Python stdlib only."""
     pal = _THEME_CHART_PALETTE.get(theme if theme in VALID_VISUAL_THEMES else "minimal-light", _THEME_CHART_PALETTE["minimal-light"])
@@ -318,8 +347,8 @@ def render_analytics_svg_bundle(
     ft_matrix = compute_freeze_thaw_risk_matrix(inventory)
     horizon = compute_expiry_horizon(inventory)
 
-    first_tube = inventory.tubes[0] if inventory.tubes else TubeRecord(tube_id="EMPTY", sample_name="Sample", volume_ul=0.0)
-    burndown_svg = render_burndown_chart_svg(compute_burndown_forecast(first_tube), theme=theme)
+    focus_tube = _select_focus_tube(inventory, tube_id=tube_id)
+    burndown_svg = render_burndown_chart_svg(compute_burndown_forecast(focus_tube), theme=theme)
 
     # Freezer-fossil age bar SVG
     total_f = max(1, fossil.recent_under_6m + fossil.aging_6_to_24m + fossil.fossil_over_2y + fossil.unknown_age)
@@ -346,39 +375,44 @@ def render_analytics_svg_bundle(
         + "</svg>"
     )
 
-    # Freeze-thaw scatter SVG
+    # Freeze-thaw scatter SVG (dynamic X scale up to max F/T cycles, zero silent clipping)
     dots = []
-    for pt in ft_matrix.points[:150]:
-        cx = 40.0 + min(10, pt.freeze_thaw_cycles) * 32.0
+    pts_all = ft_matrix.points
+    max_ft_axis = max([10] + [pt.freeze_thaw_cycles for pt in pts_all]) if pts_all else 10
+    for pt in pts_all:
+        cx = 40.0 + (pt.freeze_thaw_cycles / float(max_ft_axis)) * 320.0
         cy = 140.0 - max(0.0, min(1.0, pt.fill_fraction)) * 100.0
         dot_col = pal["danger"] if pt.aliquot_recommended else pal["accent"]
         dots.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4" fill="{dot_col}" fill-opacity="0.85"/>')
     ft_svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 175" role="img" aria-label="Freeze-Thaw Risk Scatter">'
         f'<rect x="0" y="0" width="400" height="175" rx="6" fill="{pal["bg"]}" stroke="{pal["grid"]}"/>'
-        f'<text x="12" y="20" font-size="11" font-weight="700" fill="{pal["ink"]}">Freeze-Thaw vs Volume Risk (Danger: {ft_matrix.danger_quadrant_count})</text>'
+        f'<text x="12" y="20" font-size="11" font-weight="700" fill="{pal["ink"]}">Freeze-Thaw vs Volume Risk (Danger: {ft_matrix.danger_quadrant_count}, n={len(pts_all)})</text>'
         f'<line x1="40" y1="35" x2="40" y2="140" stroke="{pal["muted"]}"/>'
         f'<line x1="40" y1="140" x2="375" y2="140" stroke="{pal["muted"]}"/>'
+        f'<text x="40" y="162" font-size="9" fill="{pal["muted"]}">0</text>'
+        f'<text x="355" y="162" font-size="9" fill="{pal["muted"]}">{max_ft_axis} F/T</text>'
         + "".join(dots)
         + "</svg>"
     )
 
-    # Expiry horizon bar SVG
+    # Expiry horizon bar SVG (including Unknown Expiry bucket)
     exp_bars = [
         ("Expired", len(horizon.expired), pal["danger"]),
         ("<=30d", len(horizon.within_30_days), pal["warn"]),
         ("<=60d", len(horizon.within_60_days), pal["accent"]),
         ("<=90d", len(horizon.within_90_days), pal["ok"]),
+        ("Unknown", len(horizon.unknown_expiry), pal["muted"]),
     ]
     max_exp = max(1, max(c for _, c, _ in exp_bars))
     exp_els = []
     for idx, (lbl, cnt, col) in enumerate(exp_bars):
         bw = max(2.0, (cnt / float(max_exp)) * 220.0)
-        y = 34 + idx * 32
+        y = 32 + idx * 27
         exp_els.append(
-            f'<text x="12" y="{y + 13}" font-size="10" fill="{pal["ink"]}">{html.escape(lbl)}</text>'
-            f'<rect x="95" y="{y}" width="{bw:.1f}" height="18" rx="3" fill="{col}"/>'
-            f'<text x="{100 + bw:.1f}" y="{y + 13}" font-size="10" fill="{pal["ink"]}">{cnt}</text>'
+            f'<text x="12" y="{y + 12}" font-size="10" fill="{pal["ink"]}">{html.escape(lbl)}</text>'
+            f'<rect x="95" y="{y}" width="{bw:.1f}" height="16" rx="3" fill="{col}"/>'
+            f'<text x="{100 + bw:.1f}" y="{y + 12}" font-size="10" fill="{pal["ink"]}">{cnt}</text>'
         )
     expiry_svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 175" role="img" aria-label="30/60/90-Day Expiry Horizon">'
@@ -400,8 +434,9 @@ def export_analytics_png(
     inventory: TubeInventory,
     output_path: str,
     theme: str = "minimal-light",
+    tube_id: Optional[str] = None,
 ) -> str:
-    """Export 300 DPI multi-panel analytics summary PNG/PDF using optional matplotlib ([viz])."""
+    """Export 300 DPI 4-panel analytics summary PNG/PDF using optional matplotlib ([viz])."""
     try:
         import matplotlib  # type: ignore
         matplotlib.use("Agg", force=False)
@@ -413,6 +448,9 @@ def export_analytics_png(
 
     fossil = compute_freezer_fossil_heatmap(inventory)
     horizon = compute_expiry_horizon(inventory)
+    ft_matrix = compute_freeze_thaw_risk_matrix(inventory)
+    focus_tube = _select_focus_tube(inventory, tube_id=tube_id)
+    forecast = compute_burndown_forecast(focus_tube)
     pal = _THEME_CHART_PALETTE.get(theme if theme in VALID_VISUAL_THEMES else "minimal-light", _THEME_CHART_PALETTE["minimal-light"])
 
     target = os.path.abspath(output_path)
@@ -420,24 +458,76 @@ def export_analytics_png(
     if parent:
         os.makedirs(parent, exist_ok=True)
 
-    fig = plt.figure(figsize=(9.0, 4.2), dpi=300)
+    def _style_ax(ax_obj: Any, title_txt: str) -> None:
+        ax_obj.set_facecolor(pal["bg"])
+        ax_obj.set_title(title_txt, color=pal["ink"], fontsize=10, fontweight="bold")
+        ax_obj.tick_params(colors=pal["ink"], labelsize=8)
+        for spine in ax_obj.spines.values():
+            spine.set_edgecolor(pal["grid"])
+
+    fig = plt.figure(figsize=(10.0, 7.6), dpi=300, facecolor=pal["bg"])
     try:
-        ax1 = fig.add_subplot(121)
-        ax1.bar(
+        # Panel 1: Burn-down forecast
+        ax1 = fig.add_subplot(221)
+        _style_ax(ax1, f"Burn-Down: {forecast.sample_name[:28]}")
+        xs = [p[0] for p in forecast.points] or [0.0, 30.0]
+        ys = [p[1] for p in forecast.points] or [forecast.current_volume_ul, forecast.current_volume_ul]
+        ax1.plot(xs, ys, color=pal["accent"], linewidth=2.0)
+        ax1.axhline(forecast.dead_volume_ul, color=pal["danger"], linestyle="--", linewidth=1.2)
+        ax1.set_xlabel("Days", color=pal["muted"], fontsize=8)
+        ax1.set_ylabel("Volume (uL)", color=pal["muted"], fontsize=8)
+
+        # Panel 2: Freezer Fossil Age Buckets
+        ax2 = fig.add_subplot(222)
+        _style_ax(ax2, f"Freezer Fossil Age ({fossil.total_tubes} tubes)")
+        ax2.bar(
             ["<6m", "6-24m", ">2y", "Unknown"],
             [fossil.recent_under_6m, fossil.aging_6_to_24m, fossil.fossil_over_2y, fossil.unknown_age],
             color=[pal["ok"], pal["warn"], pal["danger"], pal["muted"]],
         )
-        ax1.set_title("Freezer Fossil Age Buckets")
-        ax2 = fig.add_subplot(122)
-        ax2.bar(
-            ["Expired", "<=30d", "<=60d", "<=90d"],
-            [len(horizon.expired), len(horizon.within_30_days), len(horizon.within_60_days), len(horizon.within_90_days)],
-            color=[pal["danger"], pal["warn"], pal["accent"], pal["ok"]],
+
+        # Panel 3: Freeze-Thaw vs Fill Fraction Risk
+        ax3 = fig.add_subplot(223)
+        _style_ax(ax3, f"Freeze-Thaw Risk (Danger: {ft_matrix.danger_quadrant_count})")
+        if ft_matrix.points:
+            ft_x = [p.freeze_thaw_cycles for p in ft_matrix.points]
+            ft_y = [p.fill_fraction * 100.0 for p in ft_matrix.points]
+            ft_c = [pal["danger"] if p.aliquot_recommended else pal["accent"] for p in ft_matrix.points]
+            ax3.scatter(ft_x, ft_y, c=ft_c, s=28, alpha=0.85)
+        ax3.set_xlabel("Freeze-Thaw Cycles", color=pal["muted"], fontsize=8)
+        ax3.set_ylabel("Fill (%)", color=pal["muted"], fontsize=8)
+
+        # Panel 4: Expiry Horizon (incl. Unknown)
+        ax4 = fig.add_subplot(224)
+        _style_ax(ax4, "Expiry & Reorder Horizon")
+        ax4.bar(
+            ["Expired", "<=30d", "<=60d", "<=90d", "Unknown"],
+            [
+                len(horizon.expired),
+                len(horizon.within_30_days),
+                len(horizon.within_60_days),
+                len(horizon.within_90_days),
+                len(horizon.unknown_expiry),
+            ],
+            color=[pal["danger"], pal["warn"], pal["accent"], pal["ok"], pal["muted"]],
         )
-        ax2.set_title("Expiry Horizon")
+
         fig.tight_layout()
-        fig.savefig(target, dpi=300)
+        ext = os.path.splitext(target)[1].lower().lstrip(".") or "png"
+        fd, tmp_out = tempfile.mkstemp(prefix=".blc_apng_", suffix=f".{ext}", dir=parent or ".")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                fig.savefig(handle, format=ext, dpi=300, facecolor=pal["bg"])
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_out, target)
+        except Exception:
+            if os.path.exists(tmp_out):
+                try:
+                    os.remove(tmp_out)
+                except OSError:
+                    pass
+            raise
     finally:
         plt.close(fig)
     return target
