@@ -1,6 +1,6 @@
 # CLI Subcommands & Core Module Map
 
-BioLabCalc provides 68 CLI subcommands and 60 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
+BioLabCalc provides 68 CLI subcommands and 63 core computational modules. This document maps each CLI subcommand and core library module to its underlying implementation, handler, and public Python API.
 
 ---
 
@@ -81,7 +81,7 @@ BioLabCalc provides 68 CLI subcommands and 60 core computational modules. This d
 
 ## 📦 Core Python Modules Reference
 
-All 60 core Python modules in `src/biolabcalc/` operate with **zero external dependencies** (`dependencies = []`), standard library math, and strict Python 3.8+ AST compatibility:
+All 63 core Python modules in `src/biolabcalc/` operate with **zero external dependencies** (`dependencies = []`), standard library math, and strict Python 3.8+ AST compatibility:
 
 | Module | Primary Scientific & Architectural Role |
 | :--- | :--- |
@@ -109,8 +109,11 @@ All 60 core Python modules in `src/biolabcalc/` operate with **zero external dep
 | `biolabcalc.in_vivo` | Preclinical mouse model documentation, dose calculations, route volume limits, welfare monitoring, and ARRIVE 2.0 reports |
 | `biolabcalc.interactive_gel` | Browser-based standalone interactive gel visualization, band quantification, and annotation app |
 | `biolabcalc.interactive_plasmid` | Interactive vector plasmid map generator with circular/linear SVG rendering and annotation editor |
+| `biolabcalc.inventory_analytics` | Pure-Python reagent burn-down forecasting, freezer-fossil age buckets, freeze-thaw risk scatter, expiry horizon, and SVG/PNG charts |
 | `biolabcalc.inventory_interop` | Zero-dependency FASTA, GenBank (.gb), Benchling/Quartzy CSV, generic TSV adapters, and Markdown/text Bench Cards |
+| `biolabcalc.inventory_visualizer` | Pure-Python visual cold-chain spatial inventory, dynamic vessel SVG meniscus renderer, offline HTML map, and optional [viz] PNG exporter |
 | `biolabcalc.isothermal` | Isothermal nucleic acid amplification planners for LAMP (10X primer mix + colorimetric Tris check), Phi29 RCA, and RPA primer QC |
+| `biolabcalc.lab_profiles` | Multi-discipline lab presets (Molecular Biology, Enzymology, Cryo-EM, Cell/Immunology, Electrophysiology, Chemistry) and polymorphic quantity units |
 | `biolabcalc.lab_report` | Standardized laboratory experiment report builder with owner provenance, tube inventory tab, HTML, and Excel export |
 | `biolabcalc.lab_search` | Unified relevance-ranked smart search across tubes, reagents, sequences, proteins, communal stocks, and alumni owners |
 | `biolabcalc.lab_users` | Offline SQLite lab_users registry, set-once user_config.json identity, communal flags, and alumni offboarding |

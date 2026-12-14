@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Mammalian Eukaryotic Cell">
+  <title>Mammalian Eukaryotic Cell</title>
+  
+      <path d="M14,32 C12,18 24,10 38,14 C52,18 56,30 50,44 C44,56 22,56 16,44 Z" fill="#FCE7F3" stroke="#DB2777" stroke-width="2"/>
+      <circle cx="31" cy="31" r="10" fill="#C084FC" stroke="#7E22CE" stroke-width="1.8"/>
+      <circle cx="33" cy="29" r="3.5" fill="#581C87"/>
+      <ellipse cx="44" cy="41" rx="4.5" ry="2.5" fill="#F59E0B" transform="rotate(-30 44 41)"/>
+      <ellipse cx="21" cy="43" rx="4" ry="2.2" fill="#F59E0B" transform="rotate(20 21 43)"/>
+    
+</svg>

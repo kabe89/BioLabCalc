@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Analytical Balance (0.1 mg)">
+  <title>Analytical Balance (0.1 mg)</title>
+  
+      <rect x="22" y="14" width="52" height="44" rx="3" fill="#E0F2FE" fill-opacity="0.45" stroke="#334155" stroke-width="1.6"/>
+      <line x1="22" y1="22" x2="74" y2="22" stroke="#94A3B8" stroke-width="1.2"/>
+      <ellipse cx="48" cy="52" rx="16" ry="3.5" fill="#94A3B8" stroke="#334155" stroke-width="1.4"/>
+      <path d="M14,58 L82,58 L86,82 L10,82 Z" fill="#F8FAFC" stroke="#334155" stroke-width="1.8" stroke-linejoin="round"/>
+      <rect x="24" y="64" width="48" height="12" rx="2" fill="#0F172A"/>
+      <text x="48" y="72.5" font-size="7" font-weight="700" fill="#4ADE80" text-anchor="middle" font-family="monospace">0.4821 g</text>
+    
+</svg>

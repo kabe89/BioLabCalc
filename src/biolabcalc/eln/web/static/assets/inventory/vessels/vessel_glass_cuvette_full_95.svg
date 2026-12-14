@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 112" role="img" aria-label="10 mm Quartz Optical Cuvette — Full (95%)" data-vessel="vessel_glass_cuvette" data-tube-types="1.0 mL cuvette,3.0 mL cuvette" data-volume-state="full_95" data-fill-pct="95" data-nominal-ul="3000" data-dead-ul="100" data-fill-y-empty="92.0" data-fill-y-full="24.0">
+  <title>10 mm Quartz Optical Cuvette (Full (95%))</title>
+  <defs>
+    <linearGradient id="blc-vessel_glass_cuvette_full_95-glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.72"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#F8FAFC" stop-opacity="0.32"/>
+      <stop offset="88%" stop-color="#CBD5E1" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_glass_cuvette_full_95-amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#92400E" stop-opacity="0.92"/>
+      <stop offset="26%" stop-color="#F59E0B" stop-opacity="0.82"/>
+      <stop offset="58%" stop-color="#B45309" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#78350F" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_glass_cuvette_full_95-polycap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="35%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_glass_cuvette_full_95-bluecap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="35%" stop-color="#60A5FA"/>
+      <stop offset="75%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_glass_cuvette_full_95-darkcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="35%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_glass_cuvette_full_95-redcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="38%" stop-color="#F87171"/>
+      <stop offset="100%" stop-color="#7F1D1D"/>
+    </linearGradient>
+
+    <linearGradient id="blc-vessel_glass_cuvette_full_95-liq" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0369A1"/>
+      <stop offset="35%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </linearGradient>
+    <clipPath id="blc-vessel_glass_cuvette_full_95-clip">
+      <path d="M28,20 L52,20 L52,94 L28,94 Z"/>
+    </clipPath>
+  </defs>
+  <ellipse cx="40" cy="104" rx="18" ry="3.2" fill="#0F172A" fill-opacity="0.11"/>
+  <path d="M28,20 L52,20 L52,94 L28,94 Z" fill="url(#blc-vessel_glass_cuvette_full_95-glass)" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  <g class="liquid-layer" clip-path="url(#blc-vessel_glass_cuvette_full_95-clip)">
+    <rect class="liquid-body" x="8" y="27.40" width="64" height="76.60" fill="url(#blc-vessel_glass_cuvette_full_95-liq)" fill-opacity="0.88"/>
+    <ellipse class="liquid-meniscus" cx="40.0" cy="27.40" rx="12.0" ry="2.8" fill="#7DD3FC" stroke="#0369A1" stroke-width="0.85"/>
+  </g>
+  <rect x="31" y="24" width="3" height="66" rx="1" fill="#FFFFFF" fill-opacity="0.75"/>
+  <g class="graduations" opacity="0.85">
+    <line x1="30" y1="42" x2="35" y2="42" stroke="#334155" stroke-width="0.9"/><text x="37" y="44.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">3.0</text>
+    <line x1="30" y1="62" x2="35" y2="62" stroke="#334155" stroke-width="0.9"/><text x="37" y="64.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">2.0</text>
+    <line x1="30" y1="80" x2="35" y2="80" stroke="#334155" stroke-width="0.9"/><text x="37" y="82.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">1.0</text>
+  </g>
+  <path d="M28,20 L52,20 L52,94 L28,94 Z" fill="none" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  
+          <rect x="26" y="14" width="28" height="6" rx="1.5" fill="url(#blc-vessel_glass_cuvette_full_95-polycap)" stroke="#334155" stroke-width="1.2"/>
+          <rect x="24" y="20" width="4" height="74" fill="#CBD5E1" fill-opacity="0.7" stroke="#475569" stroke-width="1"/>
+          <rect x="52" y="20" width="4" height="74" fill="#CBD5E1" fill-opacity="0.7" stroke="#475569" stroke-width="1"/>
+          <line x1="28" y1="94" x2="52" y2="94" stroke="#334155" stroke-width="2.5"/>
+          <text x="40" y="30" font-size="6" font-weight="700" fill="#475569" text-anchor="middle" font-family="sans-serif">10mm Q</text>
+        
+</svg>

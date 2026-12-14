@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Directional Primer / Oligo">
+  <title>Directional Primer / Oligo</title>
+  
+      <line x1="10" y1="32" x2="48" y2="32" stroke="#6366F1" stroke-width="4.5" stroke-linecap="round"/>
+      <polyline points="42,24 52,32 42,40" fill="none" stroke="#6366F1" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="12" y="22" font-size="9" font-weight="700" fill="#4338CA" font-family="monospace">5'</text>
+      <text x="44" y="50" font-size="9" font-weight="700" fill="#4338CA" font-family="monospace">3'</text>
+    
+</svg>

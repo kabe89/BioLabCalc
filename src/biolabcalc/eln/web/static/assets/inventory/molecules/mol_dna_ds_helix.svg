@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Double-Stranded DNA Helix">
+  <title>Double-Stranded DNA Helix</title>
+  
+      <path d="M18,10 C18,22 46,22 46,32 C46,42 18,42 18,54" fill="none" stroke="#2563EB" stroke-width="4" stroke-linecap="round"/>
+      <path d="M46,10 C46,22 18,22 18,32 C18,42 46,42 46,54" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round"/>
+      <line x1="22" y1="15" x2="42" y2="15" stroke="#F59E0B" stroke-width="2.2"/>
+      <line x1="25" y1="22" x2="39" y2="22" stroke="#EF4444" stroke-width="2.2"/>
+      <line x1="25" y1="42" x2="39" y2="42" stroke="#0EA5E9" stroke-width="2.2"/>
+      <line x1="22" y1="49" x2="42" y2="49" stroke="#8B5CF6" stroke-width="2.2"/>
+    
+</svg>

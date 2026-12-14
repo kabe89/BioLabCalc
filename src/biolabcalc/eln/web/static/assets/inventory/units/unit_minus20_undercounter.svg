@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 176" role="img" aria-label="-20°C Undercounter Freezer" data-unit-type="-20C" data-shelf-count="3">
+  <title>-20°C Undercounter Freezer</title>
+  <defs>
+    <linearGradient id="blc-unit_minus20_undercounter-cab" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="28%" stop-color="#F8FAFC"/>
+      <stop offset="85%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_minus20_undercounter-steel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="30%" stop-color="#E2E8F0"/>
+      <stop offset="70%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_minus20_undercounter-glassdoor" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.65"/>
+    </linearGradient>
+</defs>
+  
+      <rect x="18" y="44" width="104" height="8" rx="2" fill="#94A3B8" stroke="#334155" stroke-width="1.6"/>
+      <rect x="22" y="52" width="96" height="98" rx="6" fill="url(#blc-unit_minus20_undercounter-cab)" stroke="#334155" stroke-width="2"/>
+      <rect x="30" y="60" width="80" height="12" rx="2" fill="#1E293B"/>
+      <text x="38" y="69" font-size="7.5" font-weight="700" fill="#93C5FD" font-family="monospace">-20°C BENCH</text>
+      <rect x="30" y="78" width="80" height="20" rx="2" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+      <rect x="30" y="102" width="80" height="20" rx="2" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+      <rect x="30" y="126" width="80" height="18" rx="2" fill="#EFF6FF" stroke="#94A3B8" stroke-width="1.2"/>
+      <rect x="30" y="150" width="12" height="7" rx="2" fill="#334155"/><rect x="98" y="150" width="12" height="7" rx="2" fill="#334155"/>
+    
+</svg>

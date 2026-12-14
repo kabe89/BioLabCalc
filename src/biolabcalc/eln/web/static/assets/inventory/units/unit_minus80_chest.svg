@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 176" role="img" aria-label="-80°C Chest Freezer" data-unit-type="-80C" data-shelf-count="4">
+  <title>-80°C Chest Freezer</title>
+  <defs>
+    <linearGradient id="blc-unit_minus80_chest-cab" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="28%" stop-color="#F8FAFC"/>
+      <stop offset="85%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_minus80_chest-steel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="30%" stop-color="#E2E8F0"/>
+      <stop offset="70%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_minus80_chest-glassdoor" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.65"/>
+    </linearGradient>
+</defs>
+  
+      <rect x="12" y="48" width="116" height="16" rx="4" fill="url(#blc-unit_minus80_chest-steel)" stroke="#334155" stroke-width="2"/>
+      <rect x="14" y="64" width="112" height="84" rx="5" fill="url(#blc-unit_minus80_chest-cab)" stroke="#334155" stroke-width="2"/>
+      <rect x="22" y="74" width="38" height="14" rx="2.5" fill="#0F172A"/>
+      <text x="27" y="84" font-size="8" font-weight="700" fill="#38BDF8" font-family="monospace">-80°C</text>
+      <rect x="24" y="96" width="22" height="40" rx="2" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.2"/>
+      <rect x="52" y="96" width="22" height="40" rx="2" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.2"/>
+      <rect x="80" y="96" width="22" height="40" rx="2" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.2"/>
+      <line x1="108" y1="102" x2="120" y2="102" stroke="#64748B" stroke-width="1.5"/>
+      <line x1="108" y1="108" x2="120" y2="108" stroke="#64748B" stroke-width="1.5"/>
+      <line x1="108" y1="114" x2="120" y2="114" stroke="#64748B" stroke-width="1.5"/>
+      <rect x="22" y="148" width="14" height="8" rx="2" fill="#334155"/><rect x="104" y="148" width="14" height="8" rx="2" fill="#334155"/>
+    
+</svg>

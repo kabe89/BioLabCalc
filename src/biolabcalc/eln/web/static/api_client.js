@@ -296,6 +296,26 @@ export class ELNApiClient {
     return this.post('/inventory/import/excel', Object.assign({ content_b64: contentB64, conflict_policy: 'upsert', auto_register_sequences: true }, options || {}));
   }
 
+  getVisualSummary(params = {}) {
+    return this.get('/inventory/visual-summary', params);
+  }
+
+  getUnitLayout(unitId) {
+    return this.get(`/inventory/units/${encodeURIComponent(unitId)}/layout`);
+  }
+
+  quickPipette(tubeId, payload) {
+    return this.post(`/inventory/tubes/${encodeURIComponent(tubeId)}/quick-pipette`, payload);
+  }
+
+  undoPipette(tubeId, payload) {
+    return this.post(`/inventory/tubes/${encodeURIComponent(tubeId)}/undo-pipette`, payload);
+  }
+
+  getStandaloneVisualHtmlUrl(theme = 'minimal-light') {
+    return this._buildUrl('/inventory/standalone-html', { theme });
+  }
+
   // ---- Sequences ----
   listSequences() {
     return this.get('/sequences');

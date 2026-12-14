@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Class II Biosafety Cabinet (BSC)">
+  <title>Class II Biosafety Cabinet (BSC)</title>
+  
+      <rect x="14" y="12" width="68" height="58" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1.8"/>
+      <rect x="20" y="16" width="56" height="10" rx="2" fill="#1E293B"/>
+      <text x="48" y="23.5" font-size="5.5" font-weight="700" fill="#38BDF8" text-anchor="middle" font-family="monospace">CLASS II A2</text>
+      <polygon points="20,28 76,28 79,56 17,56" fill="#E0F2FE" fill-opacity="0.75" stroke="#334155" stroke-width="1.6"/>
+      <line x1="18" y1="48" x2="78" y2="48" stroke="#0284C7" stroke-width="2"/>
+      <rect x="17" y="56" width="62" height="10" fill="#CBD5E1" stroke="#334155" stroke-width="1.4"/>
+      <line x1="22" y1="70" x2="22" y2="88" stroke="#334155" stroke-width="3"/>
+      <line x1="74" y1="70" x2="74" y2="88" stroke="#334155" stroke-width="3"/>
+    
+</svg>

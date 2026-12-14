@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="CRISPR-Cas9 RNP Complex">
+  <title>CRISPR-Cas9 RNP Complex</title>
+  
+      <ellipse cx="32" cy="24" rx="20" ry="13" fill="#EDE9FE" stroke="#6D28D9" stroke-width="2"/>
+      <ellipse cx="32" cy="40" rx="18" ry="11" fill="#DDD6FE" stroke="#6D28D9" stroke-width="2"/>
+      <line x1="8" y1="32" x2="56" y2="32" stroke="#10B981" stroke-width="2.8"/>
+      <path d="M18,32 Q32,20 46,32" fill="none" stroke="#10B981" stroke-width="2.2"/>
+      <path d="M22,29 L40,29 C44,29 44,21 38,21 L32,21" fill="none" stroke="#EC4899" stroke-width="2.4" stroke-linecap="round"/>
+    
+</svg>

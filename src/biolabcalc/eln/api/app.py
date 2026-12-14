@@ -351,10 +351,12 @@ class ASGIApplication:
                     clean_rel = clean_rel[len("static/"):]
                 else:
                     clean_rel = clean_rel.lstrip("/")
-                target = os.path.realpath(os.path.join(self.static_dir, os.path.basename(clean_rel)))
-                if os.path.commonpath([real_static, target]) == real_static and os.path.isfile(target):
-                    await self._serve_static(send, target)
-                    return
+                rel_parts = [p for p in clean_rel.replace("\\", "/").split("/") if p and p != "."]
+                if rel_parts and ".." not in rel_parts:
+                    target = os.path.realpath(os.path.join(real_static, *rel_parts))
+                    if os.path.commonpath([real_static, target]) == real_static and os.path.isfile(target):
+                        await self._serve_static(send, target)
+                        return
 
         res = self.dispatch_sync(method=method, path=full_path, payload=payload, headers=headers)
         if res.get("_binary"):
@@ -443,6 +445,7 @@ class ASGIApplication:
         headers = [
             (b"content-type", content_type.encode("ascii")),
             (b"content-length", str(len(content)).encode("ascii")),
+            (b"x-content-type-options", b"nosniff"),
             (b"access-control-allow-origin", b"*"),
         ]
         if filename:
@@ -482,9 +485,17 @@ class ASGIApplication:
 
         with open(filepath, "rb") as f:
             content = f.read()
+        is_svg = filepath.lower().endswith(".svg")
+        csp = (
+            b"default-src 'none'; style-src 'unsafe-inline'"
+            if is_svg
+            else b"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+        )
         headers = [
             (b"content-type", content_type.encode("ascii")),
             (b"content-length", str(len(content)).encode("ascii")),
+            (b"x-content-type-options", b"nosniff"),
+            (b"content-security-policy", csp),
             (b"access-control-allow-origin", b"*"),
         ]
         await send({"type": "http.response.start", "status": 200, "headers": headers})

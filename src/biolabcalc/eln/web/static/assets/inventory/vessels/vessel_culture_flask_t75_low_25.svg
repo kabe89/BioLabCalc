@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 112" role="img" aria-label="T75 Tissue Culture Flask (Vented) — Low (25%)" data-vessel="vessel_culture_flask_t75" data-tube-types="T25 flask,T75 flask,T175 flask" data-volume-state="low_25" data-fill-pct="25" data-nominal-ul="75000" data-dead-ul="1000" data-fill-y-empty="94.0" data-fill-y-full="44.0">
+  <title>T75 Tissue Culture Flask (Vented) (Low (25%))</title>
+  <defs>
+    <linearGradient id="blc-vessel_culture_flask_t75_low_25-glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.72"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#F8FAFC" stop-opacity="0.32"/>
+      <stop offset="88%" stop-color="#CBD5E1" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_culture_flask_t75_low_25-amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#92400E" stop-opacity="0.92"/>
+      <stop offset="26%" stop-color="#F59E0B" stop-opacity="0.82"/>
+      <stop offset="58%" stop-color="#B45309" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#78350F" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_culture_flask_t75_low_25-polycap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="35%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_culture_flask_t75_low_25-bluecap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="35%" stop-color="#60A5FA"/>
+      <stop offset="75%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_culture_flask_t75_low_25-darkcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="35%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_culture_flask_t75_low_25-redcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="38%" stop-color="#F87171"/>
+      <stop offset="100%" stop-color="#7F1D1D"/>
+    </linearGradient>
+
+    <linearGradient id="blc-vessel_culture_flask_t75_low_25-liq" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B45309"/>
+      <stop offset="35%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+    <clipPath id="blc-vessel_culture_flask_t75_low_25-clip">
+      <path d="M33,28 L47,28 L52,38 L62,45 L62,92 Q62,96 57,96 L23,96 Q18,96 18,92 L18,45 L28,38 Z"/>
+    </clipPath>
+  </defs>
+  <ellipse cx="40" cy="104" rx="18" ry="3.2" fill="#0F172A" fill-opacity="0.11"/>
+  <path d="M33,28 L47,28 L52,38 L62,45 L62,92 Q62,96 57,96 L23,96 Q18,96 18,92 L18,45 L28,38 Z" fill="url(#blc-vessel_culture_flask_t75_low_25-glass)" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  <g class="liquid-layer" clip-path="url(#blc-vessel_culture_flask_t75_low_25-clip)">
+    <rect class="liquid-body" x="8" y="81.50" width="64" height="24.50" fill="url(#blc-vessel_culture_flask_t75_low_25-liq)" fill-opacity="0.88"/>
+    <ellipse class="liquid-meniscus" cx="40.0" cy="81.50" rx="22.0" ry="2.8" fill="#FDE68A" stroke="#B45309" stroke-width="0.85"/>
+  </g>
+  <rect x="22" y="48" width="4" height="42" rx="2" fill="#FFFFFF" fill-opacity="0.7"/>
+  <g class="graduations" opacity="0.85">
+    <line x1="22" y1="54" x2="27" y2="54" stroke="#334155" stroke-width="0.9"/><text x="29" y="56.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">75</text>
+    <line x1="22" y1="70" x2="27" y2="70" stroke="#334155" stroke-width="0.9"/><text x="29" y="72.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">50</text>
+    <line x1="22" y1="86" x2="27" y2="86" stroke="#334155" stroke-width="0.9"/><text x="29" y="88.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">25</text>
+  </g>
+  <path d="M33,28 L47,28 L52,38 L62,45 L62,92 Q62,96 57,96 L23,96 Q18,96 18,92 L18,45 L28,38 Z" fill="none" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  
+          <rect x="29" y="15" width="22" height="12" rx="2.5" fill="url(#blc-vessel_culture_flask_t75_low_25-bluecap)" stroke="#1E3A8A" stroke-width="1.3"/>
+          <circle cx="40" cy="21" r="3" fill="#E0F2FE" stroke="#1E3A8A" stroke-width="0.9"/>
+          <line x1="20" y1="45" x2="60" y2="45" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="2 2"/>
+        
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Refrigerated Benchtop Microcentrifuge">
+  <title>Refrigerated Benchtop Microcentrifuge</title>
+  
+      <path d="M16,44 Q48,22 80,44 L80,50 L16,50 Z" fill="#CBD5E1" stroke="#334155" stroke-width="1.8" stroke-linejoin="round"/>
+      <ellipse cx="48" cy="40" rx="18" ry="6" fill="#0F172A" fill-opacity="0.18" stroke="#475569" stroke-width="1.2"/>
+      <path d="M14,50 L82,50 L86,78 Q86,84 78,84 L18,84 Q10,84 10,78 Z" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+      <rect x="20" y="57" width="38" height="18" rx="3" fill="#0F172A"/>
+      <text x="39" y="65" font-size="6.2" font-weight="700" fill="#38BDF8" text-anchor="middle" font-family="monospace">14k rpm</text>
+      <text x="39" y="72.5" font-size="5.5" font-weight="700" fill="#4ADE80" text-anchor="middle" font-family="monospace">4.0°C</text>
+      <circle cx="68" cy="63" r="4" fill="#22C55E" stroke="#14532D" stroke-width="1"/>
+      <circle cx="68" cy="74" r="3.5" fill="#EF4444" stroke="#7F1D1D" stroke-width="1"/>
+    
+</svg>

@@ -11,12 +11,13 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import re
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .audit_service import get_audit_service
@@ -24,6 +25,28 @@ from .campaign_service import get_campaign_service
 from .fplc_service import get_fplc_service
 from .sequence_service import get_sequence_service
 from ..storage.sqlite_store import SQLiteStore, get_sqlite_store
+from ..svg_sanitizer import escape_formula_cell
+from ...inventory_analytics import (
+    compute_burndown_forecast,
+    compute_expiry_horizon,
+    compute_freezer_fossil_heatmap,
+    compute_freeze_thaw_risk_matrix,
+    render_analytics_svg_bundle,
+)
+from ...inventory_visualizer import (
+    build_visual_snapshot,
+    compute_tube_volume_gauge,
+    normalize_unit_type,
+    render_inventory_workbench_html,
+    resolve_unit_asset,
+)
+from ...lab_profiles import (
+    VALID_QUANTITY_MODES,
+    VALID_QUANTITY_PRECISIONS,
+    get_builtin_lab_profile,
+    list_builtin_lab_profiles,
+)
+from ...lab_users import list_users
 from ...resource_registry import LabResourceRegistry, _find_acronym_spec, parse_aliases
 from ...tube_inventory import (
     FreezerBoxSpec,
@@ -205,6 +228,11 @@ class Tube:
     freeze_thaw_cycles: int = 0
     max_freeze_thaw: Optional[int] = None
     status: str = "Active"
+    version: int = 1
+    deleted_at: Optional[str] = None
+    quantity_mode: str = "volume_ul"
+    quantity_precision: str = "exact"
+    layout_geometry: Optional[str] = None
 
     def __post_init__(self) -> None:
         self.volume_unit = normalize_volume_unit(self.volume_unit)
@@ -282,6 +310,11 @@ class Tube:
             freeze_thaw_cycles=int(data.get("freeze_thaw_cycles") or 0),
             max_freeze_thaw=data.get("max_freeze_thaw"),
             status=str(data.get("status") or "Active"),
+            version=int(data.get("version") or 1),
+            deleted_at=data.get("deleted_at"),
+            quantity_mode=str(data.get("quantity_mode") or "volume_ul"),
+            quantity_precision=str(data.get("quantity_precision") or "exact"),
+            layout_geometry=data.get("layout_geometry"),
         )
 
     def to_core_record(
@@ -342,6 +375,19 @@ class Tube:
             modifiers=tuple(self.modifiers.items()),
             custom_fields=tuple(self.custom_fields.items()),
             status=self.status,
+        )
+
+
+class VersionConflictError(Exception):
+    """Raised when an optimistic-locking tube update fails due to stale version."""
+
+    def __init__(self, tube_id: str, expected_version: int, current_version: int, current_tube: Dict[str, Any]) -> None:
+        self.tube_id = tube_id
+        self.expected_version = expected_version
+        self.current_version = current_version
+        self.current_tube = current_tube
+        super().__init__(
+            f"Version conflict on tube '{tube_id}': expected v{expected_version}, current v{current_version}"
         )
 
 
@@ -962,10 +1008,22 @@ class InventoryService:
             tube = self._tubes.get(tube_id)
             if not tube:
                 raise KeyError(f"Tube '{tube_id}' not found.")
+            expected_raw = (updates or {}).get("expected_version")
+            if expected_raw is None and updates and "version" in updates:
+                expected_raw = updates.get("version")
+            if expected_raw is not None:
+                expected_ver = int(expected_raw)
+                if expected_ver != int(tube.version):
+                    raise VersionConflictError(
+                        tube_id=tube_id,
+                        expected_version=expected_ver,
+                        current_version=int(tube.version),
+                        current_tube=tube.to_dict(),
+                    )
             prev_state = tube.to_dict()
             merged = dict(prev_state)
             for k, v in (updates or {}).items():
-                if k in ("tube_id", "created_at", "created_by"):
+                if k in ("tube_id", "created_at", "created_by", "expected_version", "version", "deleted_at"):
                     continue
                 if k == "custom_fields" and isinstance(v, dict):
                     cf = dict(merged.get("custom_fields") or {})
@@ -975,10 +1033,19 @@ class InventoryService:
                     merged["alt_names"] = list(parse_aliases(v))
                 else:
                     merged[k] = v
+            merged["version"] = int(tube.version) + 1
             merged["updated_at"] = datetime.now(timezone.utc).isoformat()
             updated = Tube.from_dict(merged)
             self._tubes[tube_id] = updated
             store.put_entity("inventory_tube", tube_id, updated.to_dict())
+            self._record_inv_audit(
+                store,
+                action="UPDATE_TUBE",
+                tube_id=tube_id,
+                user_id=user_id,
+                before=prev_state,
+                after=updated.to_dict(),
+            )
             self._audit_service.record_event(
                 entity_type="tube",
                 entity_id=tube_id,
@@ -1030,24 +1097,532 @@ class InventoryService:
             self._auto_save()
             return tube
 
-    def delete_tube(self, tube_id: str, user_id: str = "active_researcher") -> bool:
-        """Delete a tube from inventory with audit trail."""
+    def _record_inv_audit(
+        self,
+        store: SQLiteStore,
+        *,
+        action: str,
+        tube_id: str,
+        user_id: str,
+        before: Optional[Dict[str, Any]],
+        after: Optional[Dict[str, Any]],
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        eid = f"aud_{uuid.uuid4().hex[:16]}"
+        store.put_entity(
+            "inventory_audit_log",
+            eid,
+            {
+                "audit_id": eid,
+                "timestamp": now,
+                "actor": user_id,
+                "action": action,
+                "tube_id": tube_id,
+                "before_json": before,
+                "after_json": after,
+                "metadata": metadata or {},
+            },
+        )
+
+    def delete_tube(
+        self,
+        tube_id: str,
+        user_id: str = "active_researcher",
+        hard_delete: bool = False,
+    ) -> bool:
+        """Soft-delete a tube into 30-day Trash (or hard delete) with audit trail."""
         with self._lock:
             store = self._sync_store()
             tube = self._tubes.pop(tube_id, None)
             if not tube:
                 raise KeyError(f"Tube '{tube_id}' not found.")
+            prev_state = tube.to_dict()
             store.delete_entity("inventory_tube", tube_id)
+            if not hard_delete:
+                tube.deleted_at = datetime.now(timezone.utc).isoformat()
+                tube.version = int(tube.version) + 1
+                store.put_entity("inventory_tube_trash", tube_id, tube.to_dict())
+            self._record_inv_audit(
+                store,
+                action="DELETE_TUBE",
+                tube_id=tube_id,
+                user_id=user_id,
+                before=prev_state,
+                after=tube.to_dict() if not hard_delete else None,
+            )
             self._audit_service.record_event(
                 entity_type="tube",
                 entity_id=tube_id,
                 action="DELETE_TUBE",
                 performed_by=user_id,
-                previous_state=tube.to_dict(),
+                previous_state=prev_state,
                 new_state=None,
             )
             self._auto_save()
             return True
+
+    def restore_tube(self, tube_id: str, user_id: str = "active_researcher") -> Tube:
+        """Restore a soft-deleted tube from the 30-day Trash back into inventory."""
+        with self._lock:
+            store = self._sync_store()
+            trashed = store.get_entity("inventory_tube_trash", tube_id)
+            if not trashed:
+                raise KeyError(f"Deleted tube '{tube_id}' not found in Trash.")
+            deleted_at_str = trashed.get("deleted_at")
+            if deleted_at_str:
+                try:
+                    dt = datetime.fromisoformat(str(deleted_at_str).replace("Z", "+00:00"))
+                    if datetime.now(timezone.utc) - dt > timedelta(days=30):
+                        store.delete_entity("inventory_tube_trash", tube_id)
+                        raise KeyError(f"Tube '{tube_id}' trash retention window (30 days) expired.")
+                except ValueError:
+                    pass
+            trashed["deleted_at"] = None
+            trashed["version"] = int(trashed.get("version") or 1) + 1
+            trashed["updated_at"] = datetime.now(timezone.utc).isoformat()
+            restored = Tube.from_dict(trashed)
+            self._tubes[tube_id] = restored
+            store.put_entity("inventory_tube", tube_id, restored.to_dict())
+            store.delete_entity("inventory_tube_trash", tube_id)
+            self._record_inv_audit(
+                store,
+                action="RESTORE_TUBE",
+                tube_id=tube_id,
+                user_id=user_id,
+                before=None,
+                after=restored.to_dict(),
+            )
+            self._auto_save()
+            return restored
+
+    def list_trash_tubes(self) -> List[Dict[str, Any]]:
+        """List all soft-deleted tubes currently inside 30-day Trash."""
+        with self._lock:
+            store = self._sync_store()
+            return list(store.list_entities("inventory_tube_trash"))
+
+    def get_inventory_audit_log(
+        self,
+        limit: int = 100,
+        tube_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return newest-first SQLite-persisted inventory audit log events."""
+        with self._lock:
+            store = self._sync_store()
+            entries = list(store.list_entities("inventory_audit_log"))
+        if tube_id:
+            entries = [e for e in entries if e.get("tube_id") == tube_id]
+        entries.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+        return entries[: max(1, int(limit))]
+
+    def batch_upsert_tubes(
+        self,
+        items: List[Dict[str, Any]],
+        user_id: str = "active_researcher",
+    ) -> Dict[str, Any]:
+        """High-throughput atomic batch upsert (96+ wells in a single SQLite pass) with duplicate detection."""
+        if not isinstance(items, list) or not items:
+            raise ValueError("items must be a non-empty list of tube payloads")
+
+        inserted = 0
+        updated = 0
+        warnings: List[str] = []
+        created_tubes: List[Dict[str, Any]] = []
+
+        with self._lock:
+            store = self._sync_store()
+            self._batch_autosave_depth += 1
+            try:
+                existing_communal_names: Dict[str, str] = {}
+                for t in self._tubes.values():
+                    core = t.to_core_record()
+                    if core.is_communal and t.sample_name:
+                        existing_communal_names[t.sample_name.strip().lower()] = t.tube_id
+
+                for row in items:
+                    bid = str(row.get("box_id") or "")
+                    box = self._boxes.get(bid)
+                    if not box:
+                        raise KeyError(f"Box '{bid}' not found.")
+                    slot_norm = self._validate_slot(str(row.get("slot") or "A1"), box.row_count, box.col_count)
+                    sname = str(row.get("sample_name") or "").strip()
+                    if not sname:
+                        raise ValueError("Each batch tube item requires 'sample_name'.")
+
+                    if sname.lower() in existing_communal_names:
+                        warnings.append(
+                            f"Communal stock already exists for '{sname}' (tube {existing_communal_names[sname.lower()]})"
+                        )
+
+                    tid = str(row.get("tube_id") or "")
+                    existing = self._tubes.get(tid) if tid else None
+                    if existing is None:
+                        for cand in self._tubes.values():
+                            if cand.box_id == bid and cand.slot == slot_norm:
+                                existing = cand
+                                break
+
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    vol_val = float(row.get("volume_ul") if row.get("volume_ul") is not None else 0.0)
+                    if existing is not None:
+                        merged = existing.to_dict()
+                        merged.update(
+                            {
+                                "sample_name": sname,
+                                "sample_type": row.get("sample_type", existing.sample_type),
+                                "volume_ul": vol_val,
+                                "concentration_value": row.get("concentration_value", existing.concentration_value),
+                                "concentration_unit": row.get("concentration_unit", existing.concentration_unit),
+                                "notes": row.get("notes", existing.notes),
+                                "vendor": row.get("vendor", existing.vendor),
+                                "reference_number": row.get("reference_number", existing.reference_number),
+                                "sequence": row.get("sequence", existing.sequence),
+                                "tube_type": row.get("tube_type", existing.tube_type),
+                                "version": int(existing.version) + 1,
+                                "updated_at": now_iso,
+                            }
+                        )
+                        tube_obj = Tube.from_dict(merged)
+                        updated += 1
+                    else:
+                        new_id = tid or f"TUB-{uuid.uuid4().hex[:8].upper()}"
+                        tube_obj = Tube.from_dict(
+                            {
+                                "tube_id": new_id,
+                                "barcode": str(row.get("barcode") or f"BC-{new_id[-6:]}"),
+                                "sample_name": sname,
+                                "sample_type": row.get("sample_type"),
+                                "box_id": bid,
+                                "slot": slot_norm,
+                                "volume_ul": vol_val,
+                                "initial_volume_ul": row.get("initial_volume_ul") if row.get("initial_volume_ul") is not None else vol_val,
+                                "concentration_value": row.get("concentration_value"),
+                                "concentration_unit": row.get("concentration_unit"),
+                                "notes": str(row.get("notes") or ""),
+                                "vendor": row.get("vendor"),
+                                "reference_number": row.get("reference_number"),
+                                "sequence": row.get("sequence"),
+                                "tube_type": row.get("tube_type") or box.tube_type,
+                                "created_by": user_id,
+                                "created_at": now_iso,
+                                "updated_at": now_iso,
+                                "version": 1,
+                            }
+                        )
+                        inserted += 1
+
+                    self._tubes[tube_obj.tube_id] = tube_obj
+                    store.put_entity("inventory_tube", tube_obj.tube_id, tube_obj.to_dict())
+                    created_tubes.append(tube_obj.to_dict())
+
+                self._record_inv_audit(
+                    store,
+                    action="BATCH_UPSERT",
+                    tube_id="batch",
+                    user_id=user_id,
+                    before=None,
+                    after={"inserted": inserted, "updated": updated},
+                )
+            finally:
+                self._batch_autosave_depth -= 1
+            self._auto_save()
+
+        return {
+            "inserted": inserted,
+            "updated": updated,
+            "count": len(created_tubes),
+            "warnings": warnings,
+            "tubes": created_tubes,
+        }
+
+    def import_tabular_text(
+        self,
+        text: str,
+        box_id: Optional[str] = None,
+        fmt: str = "auto",
+        user_id: str = "active_researcher",
+    ) -> Dict[str, Any]:
+        """Fast CSV/TSV paste-import supporting Excel, IDT, Twist, Addgene, and Quartzy exports."""
+        raw = (text or "").strip()
+        if not raw:
+            raise ValueError("Tabular import text is empty")
+        lines = [ln for ln in raw.splitlines() if ln.strip()]
+        if fmt == "tsv" or (fmt == "auto" and "\t" in lines[0]):
+            delimiter = "\t"
+        else:
+            delimiter = ","
+
+        reader = csv.DictReader(io.StringIO(raw), delimiter=delimiter)
+        target_box_id = box_id
+        if not target_box_id:
+            with self._lock:
+                self._sync_store()
+                if not self._boxes:
+                    raise ValueError("No box_id provided and no freezer box exists.")
+                target_box_id = next(iter(self._boxes.keys()))
+
+        batch_items: List[Dict[str, Any]] = []
+        for idx, row in enumerate(reader, start=1):
+            norm = {str(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+            sample_name = (
+                norm.get("sample_name")
+                or norm.get("sample")
+                or norm.get("sequence name")
+                or norm.get("oligo name")
+                or norm.get("name")
+                or f"Imported_{idx:02d}"
+            )
+            slot = (
+                norm.get("slot")
+                or norm.get("well")
+                or norm.get("well position")
+                or norm.get("position")
+                or f"{chr(65 + ((idx - 1) // 12))}{((idx - 1) % 12) + 1}"
+            )
+            vol_raw = norm.get("volume_ul") or norm.get("volume (ul)") or norm.get("volume") or "50"
+            try:
+                vol_ul = float(vol_raw)
+            except ValueError:
+                vol_ul = 50.0
+            conc_raw = norm.get("concentration_value") or norm.get("concentration (um)") or norm.get("conc") or ""
+            conc_val = None
+            if conc_raw:
+                try:
+                    conc_val = float(conc_raw)
+                except ValueError:
+                    conc_val = None
+            batch_items.append(
+                {
+                    "box_id": target_box_id,
+                    "slot": slot.upper(),
+                    "sample_name": sample_name,
+                    "sample_type": norm.get("sample_type") or norm.get("type") or None,
+                    "volume_ul": vol_ul,
+                    "concentration_value": conc_val,
+                    "concentration_unit": norm.get("concentration_unit") or norm.get("conc unit") or ("uM" if conc_val is not None else None),
+                    "sequence": norm.get("sequence") or None,
+                    "vendor": norm.get("vendor") or None,
+                    "reference_number": norm.get("catalog #") or norm.get("reference_number") or None,
+                    "notes": norm.get("notes") or "",
+                }
+            )
+        return self.batch_upsert_tubes(batch_items, user_id=user_id)
+
+    def relocate_box(
+        self,
+        box_id: str,
+        target_rack_id: str,
+        user_id: str = "active_researcher",
+        reason: str = "",
+    ) -> Dict[str, Any]:
+        """Relocate an entire cryo box (and update storage target temp) to another rack."""
+        with self._lock:
+            store = self._sync_store()
+            box = self._boxes.get(box_id)
+            if not box:
+                raise KeyError(f"Box '{box_id}' not found.")
+            target_rack = self._racks.get(target_rack_id)
+            if not target_rack:
+                raise KeyError(f"Target rack '{target_rack_id}' not found.")
+            prev_rack_id = box.rack_id
+            unit = self._units.get(target_rack.unit_id)
+            box.rack_id = target_rack_id
+            if unit and unit.unit_type:
+                box.temperature_target = unit.unit_type
+            store.put_entity("inventory_box", box_id, box.to_dict())
+            self._record_inv_audit(
+                store,
+                action="RELOCATE_BOX",
+                tube_id=box_id,
+                user_id=user_id,
+                before={"rack_id": prev_rack_id},
+                after={"rack_id": target_rack_id, "reason": reason},
+            )
+            self._auto_save()
+            return {"box": box.to_dict(), "previous_rack_id": prev_rack_id, "target_rack_id": target_rack_id}
+
+    def defrost_transfer_unit(
+        self,
+        source_unit_id: str,
+        backup_unit_id: str,
+        mode: str = "transfer",
+        user_id: str = "active_researcher",
+    ) -> Dict[str, Any]:
+        """Temporarily relocate all boxes in a freezer undergoing defrost to a backup unit (or restore)."""
+        with self._lock:
+            store = self._sync_store()
+            if source_unit_id not in self._units:
+                raise KeyError(f"Source unit '{source_unit_id}' not found.")
+            if backup_unit_id not in self._units:
+                raise KeyError(f"Backup unit '{backup_unit_id}' not found.")
+
+            map_key = f"defrost_{source_unit_id}"
+            if mode == "restore":
+                saved = store.get_entity("inventory_defrost_map", map_key)
+                if not saved:
+                    raise KeyError(f"No active defrost transfer map found for unit '{source_unit_id}'.")
+                moved_count = 0
+                for bid, orig_rack_id in (saved.get("box_rack_map") or {}).items():
+                    if bid in self._boxes and orig_rack_id in self._racks:
+                        self._boxes[bid].rack_id = orig_rack_id
+                        self._boxes[bid].temperature_target = self._units[source_unit_id].unit_type
+                        store.put_entity("inventory_box", bid, self._boxes[bid].to_dict())
+                        moved_count += 1
+                store.delete_entity("inventory_defrost_map", map_key)
+                self._auto_save()
+                return {"mode": "restore", "source_unit_id": source_unit_id, "restored_boxes": moved_count}
+
+            src_rack_ids = {rk.rack_id for rk in self._racks.values() if rk.unit_id == source_unit_id}
+            backup_racks = [rk for rk in self._racks.values() if rk.unit_id == backup_unit_id]
+            if not backup_racks:
+                rk = Rack(rack_id=f"RACK-DEFROST-{uuid.uuid4().hex[:6]}", unit_id=backup_unit_id, name="Defrost Backup Shelf", shelf_level=1)
+                self._racks[rk.rack_id] = rk
+                store.put_entity("inventory_rack", rk.rack_id, rk.to_dict())
+                backup_racks = [rk]
+            target_rack = backup_racks[0]
+
+            box_map: Dict[str, str] = {}
+            for box in self._boxes.values():
+                if box.rack_id in src_rack_ids:
+                    box_map[box.box_id] = box.rack_id
+                    box.rack_id = target_rack.rack_id
+                    box.temperature_target = self._units[backup_unit_id].unit_type
+                    store.put_entity("inventory_box", box.box_id, box.to_dict())
+
+            store.put_entity(
+                "inventory_defrost_map",
+                map_key,
+                {
+                    "source_unit_id": source_unit_id,
+                    "backup_unit_id": backup_unit_id,
+                    "box_rack_map": box_map,
+                    "user_id": user_id,
+                },
+            )
+            self._auto_save()
+            return {
+                "mode": "transfer",
+                "source_unit_id": source_unit_id,
+                "backup_unit_id": backup_unit_id,
+                "transferred_boxes": len(box_map),
+            }
+
+    def get_visual_analytics(self, theme: str = "minimal-light") -> Dict[str, Any]:
+        """Compute quantitative burn-down, freezer-fossil age buckets, F/T risk, and 30/60/90d expiry + SVGs."""
+        with self._lock:
+            self._sync_store()
+            inv = self._to_core_inventory()
+        fossil = compute_freezer_fossil_heatmap(inv)
+        ft = compute_freeze_thaw_risk_matrix(inv)
+        expiry = compute_expiry_horizon(inv)
+        forecasts = [asdict(compute_burndown_forecast(t)) for t in inv.tubes[:25]]
+        charts = render_analytics_svg_bundle(inv, theme=theme)
+        return {
+            "theme": theme,
+            "fossil": asdict(fossil),
+            "freeze_thaw": {
+                "danger_quadrant_count": ft.danger_quadrant_count,
+                "points": [asdict(p) for p in ft.points[:150]],
+            },
+            "expiry_horizon": asdict(expiry),
+            "forecasts": forecasts,
+            "charts": charts,
+        }
+
+    def get_profiles_state(self) -> Dict[str, Any]:
+        """Return built-in discipline presets and the SQLite-persisted active lab profile."""
+        with self._lock:
+            store = self._sync_store()
+            active_rec = store.get_entity("inventory_profile", "active")
+        active_id = (active_rec or {}).get("profile_id") or "molecular_biology"
+        active_prof = get_builtin_lab_profile(active_id).to_dict()
+        return {
+            "active_profile": active_prof,
+            "profiles": list_builtin_lab_profiles(),
+            "valid_quantity_modes": list(VALID_QUANTITY_MODES),
+            "valid_quantity_precisions": list(VALID_QUANTITY_PRECISIONS),
+        }
+
+    def set_active_profile(self, profile_id: str, user_id: str = "active_researcher") -> Dict[str, Any]:
+        """Switch and persist the active multi-discipline lab profile in SQLite."""
+        prof = get_builtin_lab_profile(profile_id)
+        with self._lock:
+            store = self._sync_store()
+            store.put_entity(
+                "inventory_profile",
+                "active",
+                {
+                    "profile_id": prof.profile_id,
+                    "updated_by": user_id,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+            self._auto_save()
+        return {"active_profile": prof.to_dict()}
+
+    def deduct_from_calculator(
+        self,
+        tube_id: str,
+        required_ul: float,
+        reagent_query: str = "",
+        user_id: str = "active_researcher",
+    ) -> Dict[str, Any]:
+        """Check stock sufficiency for a calculator run and atomically deduct required volume."""
+        req = float(required_ul)
+        if not math.isfinite(req) or req <= 0.0:
+            raise ValueError("required_ul must be strictly > 0 and finite")
+        with self._lock:
+            self._sync_store()
+            tube = self._tubes.get(tube_id)
+            if not tube:
+                raise KeyError(f"Tube '{tube_id}' not found.")
+            avail = float(tube.volume_ul or 0.0)
+            sufficient = avail >= req
+        if not sufficient:
+            return {
+                "sufficient": False,
+                "deducted": False,
+                "available_ul": avail,
+                "required_ul": req,
+                "tube": tube.to_dict(),
+            }
+        note = f"Calculator deduction ({reagent_query})" if reagent_query else "Calculator deduction"
+        res = self.quick_pipette(tube_id=tube_id, volume_ul=req, increment_freeze_thaw=False, user_id=user_id, note=note)
+        return {
+            "sufficient": True,
+            "deducted": True,
+            "available_ul": avail,
+            "required_ul": req,
+            "tube": res["tube"],
+            "undo_token": res["undo_token"],
+        }
+
+    def export_safe_csv(self, box_id: Optional[str] = None) -> str:
+        """Export formula-injection-neutralized CSV of tubes."""
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(["tube_id", "box_id", "slot", "sample_name", "sample_type", "volume_ul", "concentration", "notes"])
+        with self._lock:
+            self._sync_store()
+            tubes = sorted(self._tubes.values(), key=lambda t: (t.box_id, t.slot, t.tube_id))
+            for t in tubes:
+                if box_id and t.box_id != box_id:
+                    continue
+                conc_str = f"{t.concentration_value or ''} {t.concentration_unit or ''}".strip()
+                writer.writerow(
+                    [
+                        escape_formula_cell(t.tube_id),
+                        escape_formula_cell(t.box_id),
+                        escape_formula_cell(t.slot),
+                        escape_formula_cell(t.sample_name),
+                        escape_formula_cell(t.sample_type),
+                        t.volume_ul,
+                        escape_formula_cell(conc_str),
+                        escape_formula_cell(t.notes),
+                    ]
+                )
+        return out.getvalue()
 
     def search_tubes(
         self,
@@ -1959,6 +2534,379 @@ class InventoryService:
                 max_freeze_thaw=ov.get("max_freeze_thaw", src.max_freeze_thaw),
             )
 
+    def _tube_gauge_dict(self, tube: Tube, box: Optional[Box] = None, low_volume_threshold_ul: float = 15.0, query: str = "") -> Dict[str, Any]:
+        rack = self._racks.get(box.rack_id) if box else None
+        unit = self._units.get(rack.unit_id) if rack else None
+        rec = tube.to_core_record(
+            box=box,
+            freezer_location=unit.name if unit else (box.temperature_target if box else None),
+            rack_or_shelf=rack.name if rack else None,
+        )
+        g = compute_tube_volume_gauge(rec, low_vol_threshold_ul=low_volume_threshold_ul, query=query)
+        gd = asdict(g)
+        gd["status_flags"] = list(g.status_flags)
+        return gd
+
+    def get_visual_summary(
+        self,
+        query: str = "",
+        owner_filter: str = "all",
+        low_volume_threshold_ul: float = 15.0,
+    ) -> Dict[str, Any]:
+        """Aggregate Room -> StorageUnit -> Rack -> Box occupancy and alert metrics in one call."""
+        with self._lock:
+            self._sync_store()
+            users_map = {u.user_id.lower(): u for u in list_users()}
+            filter_low = (owner_filter or "all").strip().lower()
+            q_clean = (query or "").strip()
+
+            matching_tube_ids: List[str] = []
+            rooms_out: List[Dict[str, Any]] = []
+            unit_summaries: List[Dict[str, Any]] = []
+
+            for room in self._rooms.values():
+                room_units = [u for u in self._units.values() if u.room_id == room.room_id]
+                rooms_out.append({"room_id": room.room_id, "name": room.name, "unit_ids": [u.unit_id for u in room_units]})
+
+            for unit in self._units.values():
+                unit_racks = sorted(
+                    [rk for rk in self._racks.values() if rk.unit_id == unit.unit_id],
+                    key=lambda rk: int(getattr(rk, "shelf_level", 1) or 1),
+                )
+                canon_type = normalize_unit_type(unit.unit_type)
+                unit_asset, accent_hex = resolve_unit_asset(canon_type)
+                u_occ = 0
+                u_tot = 0
+                u_vol = 0.0
+                u_low = 0
+                u_exp = 0
+                u_dep = 0
+                u_alm = 0
+                u_match_ids: List[str] = []
+                racks_out: List[Dict[str, Any]] = []
+                box_count = 0
+
+                for rack in unit_racks:
+                    rack_boxes = [b for b in self._boxes.values() if b.rack_id == rack.rack_id]
+                    boxes_out: List[Dict[str, Any]] = []
+                    for box in rack_boxes:
+                        box_count += 1
+                        raw_tubes = [t for t in self._tubes.values() if t.box_id == box.box_id]
+                        btubes_pairs: List[Tuple[Tube, Dict[str, Any], bool, str]] = []
+                        for t in raw_tubes:
+                            rec = t.to_core_record(
+                                box=box,
+                                freezer_location=unit.name,
+                                rack_or_shelf=rack.name,
+                            )
+                            owner_key = (rec.owner_id or rec.maker_id or t.created_by or "").strip().lower()
+                            owner_obj = users_map.get(owner_key)
+                            is_alm = bool(owner_obj and owner_obj.has_left_lab)
+                            if filter_low == "communal" and not rec.is_communal:
+                                continue
+                            if filter_low == "alumni" and not is_alm:
+                                continue
+                            if filter_low not in ("all", "communal", "alumni", "mine") and owner_key != filter_low:
+                                continue
+                            g = compute_tube_volume_gauge(
+                                rec,
+                                low_vol_threshold_ul=float(low_volume_threshold_ul),
+                                query=q_clean,
+                            )
+                            gd = asdict(g)
+                            gd["status_flags"] = list(g.status_flags)
+                            btubes_pairs.append((t, gd, is_alm, owner_key))
+
+                        total_slots = max(1, int(box.row_count) * int(box.col_count))
+                        occupied = len(btubes_pairs)
+                        occ_pct = round((occupied / float(total_slots)) * 100.0, 2)
+                        b_vol = 0.0
+                        b_low = 0
+                        b_exp = 0
+                        b_dep = 0
+                        b_alm = 0
+                        b_matches: List[str] = []
+
+                        for t, gd, is_alm, _owner_key in btubes_pairs:
+                            if t.volume_ul and t.volume_ul > 0:
+                                b_vol += float(t.volume_ul)
+                            flags = gd["status_flags"]
+                            if "LOW_VOL" in flags:
+                                b_low += 1
+                            if "EXPIRED" in flags:
+                                b_exp += 1
+                            if "DEPLETED" in flags:
+                                b_dep += 1
+                            if is_alm:
+                                b_alm += 1
+                            if gd["is_search_match"]:
+                                b_matches.append(t.tube_id)
+                                matching_tube_ids.append(t.tube_id)
+                                u_match_ids.append(t.tube_id)
+
+                        u_occ += occupied
+                        u_tot += total_slots
+                        u_vol += b_vol
+                        u_low += b_low
+                        u_exp += b_exp
+                        u_dep += b_dep
+                        u_alm += b_alm
+
+                        boxes_out.append(
+                            {
+                                "box_id": box.box_id,
+                                "box_label": box.box_label or box.name,
+                                "name": box.name,
+                                "box_type": box.box_type,
+                                "rows": box.row_count,
+                                "cols": box.col_count,
+                                "color_tag": box.color_tag,
+                                "temperature_target": box.temperature_target,
+                                "occupied_slots": occupied,
+                                "total_slots": total_slots,
+                                "occupancy_pct": occ_pct,
+                                "total_volume_ul": round(b_vol, 3),
+                                "low_vol_count": b_low,
+                                "expired_count": b_exp,
+                                "depleted_count": b_dep,
+                                "alumni_count": b_alm,
+                                "matching_tube_ids": b_matches,
+                            }
+                        )
+                    racks_out.append(
+                        {
+                            "rack_id": rack.rack_id,
+                            "name": rack.name,
+                            "shelf_level": rack.shelf_level,
+                            "boxes": boxes_out,
+                        }
+                    )
+
+                u_occ_pct = round((u_occ / float(u_tot)) * 100.0, 2) if u_tot > 0 else 0.0
+                unit_summaries.append(
+                    {
+                        "unit_id": unit.unit_id,
+                        "room_id": unit.room_id,
+                        "name": unit.name,
+                        "unit_type": canon_type,
+                        "unit_asset": unit_asset,
+                        "accent_hex": accent_hex,
+                        "model_number": unit.model_number,
+                        "rack_count": len(unit_racks),
+                        "box_count": box_count,
+                        "occupied_slots": u_occ,
+                        "total_slots": u_tot,
+                        "occupancy_pct": u_occ_pct,
+                        "total_volume_ul": round(u_vol, 3),
+                        "low_vol_count": u_low,
+                        "expired_count": u_exp,
+                        "depleted_count": u_dep,
+                        "alumni_count": u_alm,
+                        "matching_tube_ids": u_match_ids,
+                        "racks": racks_out,
+                    }
+                )
+
+            return {
+                "query": q_clean,
+                "owner_filter": owner_filter,
+                "rooms": rooms_out,
+                "units": unit_summaries,
+                "matching_tube_ids": matching_tube_ids,
+                "total_units": len(unit_summaries),
+                "total_tubes": len(self._tubes),
+            }
+
+    def get_unit_layout(self, unit_id: str) -> Dict[str, Any]:
+        """Return shelf-sorted racks with box summaries and bottle/carboy tube gauges for a unit."""
+        with self._lock:
+            self._sync_store()
+            unit = self._units.get(unit_id)
+            if not unit:
+                raise KeyError(f"Storage unit '{unit_id}' not found.")
+            canon_type = normalize_unit_type(unit.unit_type)
+            unit_asset, accent_hex = resolve_unit_asset(canon_type)
+
+            unit_racks = sorted(
+                [rk for rk in self._racks.values() if rk.unit_id == unit_id],
+                key=lambda rk: int(getattr(rk, "shelf_level", 1) or 1),
+            )
+            racks_out: List[Dict[str, Any]] = []
+            for rack in unit_racks:
+                rack_boxes = [b for b in self._boxes.values() if b.rack_id == rack.rack_id]
+                boxes_out: List[Dict[str, Any]] = []
+                for box in rack_boxes:
+                    btubes = [t for t in self._tubes.values() if t.box_id == box.box_id]
+                    gauges = [self._tube_gauge_dict(t, box=box) for t in btubes]
+                    total_slots = max(1, int(box.row_count) * int(box.col_count))
+                    occupied = len(btubes)
+                    boxes_out.append(
+                        {
+                            "box_id": box.box_id,
+                            "box_label": box.box_label or box.name,
+                            "name": box.name,
+                            "box_type": box.box_type,
+                            "rows": box.row_count,
+                            "cols": box.col_count,
+                            "color_tag": box.color_tag,
+                            "occupied_slots": occupied,
+                            "total_slots": total_slots,
+                            "occupancy_pct": round((occupied / float(total_slots)) * 100.0, 2),
+                            "low_vol_count": sum(1 for g in gauges if "LOW_VOL" in g["status_flags"]),
+                            "expired_count": sum(1 for g in gauges if "EXPIRED" in g["status_flags"]),
+                            "depleted_count": sum(1 for g in gauges if "DEPLETED" in g["status_flags"]),
+                            "gauges": gauges,
+                        }
+                    )
+                racks_out.append(
+                    {
+                        "rack_id": rack.rack_id,
+                        "name": rack.name,
+                        "shelf_level": rack.shelf_level,
+                        "boxes": boxes_out,
+                    }
+                )
+
+            return {
+                "unit": unit.to_dict(),
+                "unit_type": canon_type,
+                "unit_asset": unit_asset,
+                "accent_hex": accent_hex,
+                "racks": racks_out,
+            }
+
+    def quick_pipette(
+        self,
+        tube_id: str,
+        volume_ul: float,
+        increment_freeze_thaw: bool = True,
+        user_id: str = "active_researcher",
+        note: str = "",
+    ) -> Dict[str, Any]:
+        """Atomically deduct pipetted volume with SQLite-persisted undo token."""
+        try:
+            consume = float(volume_ul)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("volume_ul must be a finite positive number") from exc
+        if not math.isfinite(consume) or consume <= 0.0:
+            raise ValueError("volume_ul must be strictly > 0 and finite")
+
+        with self._lock:
+            store = self._sync_store()
+            tube = self._tubes.get(tube_id)
+            if not tube:
+                raise KeyError(f"Tube '{tube_id}' not found.")
+
+            prev_state = tube.to_dict()
+            prev_vol = tube.volume_ul
+            prev_ft = int(tube.freeze_thaw_cycles or 0)
+            prev_status = tube.status
+
+            current_vol = float(prev_vol) if prev_vol is not None else 0.0
+            overdraw_warning = consume > current_vol
+            remaining = max(0.0, round(current_vol - consume, 4))
+
+            tube.volume_ul = remaining
+            if increment_freeze_thaw:
+                tube.freeze_thaw_cycles = prev_ft + 1
+            if remaining <= 0.0:
+                tube.status = "Depleted"
+            elif tube.initial_volume_ul and tube.initial_volume_ul > 0 and (remaining / tube.initial_volume_ul) <= 0.15:
+                tube.status = "Low Vol"
+            tube.updated_at = datetime.now(timezone.utc).isoformat()
+            store.put_entity("inventory_tube", tube_id, tube.to_dict())
+
+            undo_token = f"undo_{uuid.uuid4().hex[:16]}"
+            store.put_entity(
+                "inventory_pipette_undo",
+                undo_token,
+                {
+                    "undo_token": undo_token,
+                    "tube_id": tube_id,
+                    "previous_volume_ul": prev_vol,
+                    "previous_freeze_thaw_cycles": prev_ft,
+                    "previous_status": prev_status,
+                    "consumed_ul": consume,
+                    "created_at": tube.updated_at,
+                    "user_id": user_id,
+                },
+            )
+
+            self._audit_service.record_event(
+                entity_type="tube",
+                entity_id=tube_id,
+                action="QUICK_PIPETTE",
+                performed_by=user_id,
+                previous_state=prev_state,
+                new_state=tube.to_dict(),
+                metadata={"consumed_ul": consume, "undo_token": undo_token, "note": note},
+            )
+            self._auto_save()
+            box = self._boxes.get(tube.box_id)
+            gauge = self._tube_gauge_dict(tube, box=box)
+            return {
+                "tube": tube.to_dict(),
+                "gauge": gauge,
+                "undo_token": undo_token,
+                "overdraw_warning": overdraw_warning,
+            }
+
+    def undo_pipette(
+        self,
+        tube_id: str,
+        undo_token: str,
+        user_id: str = "active_researcher",
+    ) -> Dict[str, Any]:
+        """Revert a quick_pipette deduction in SQLite and invalidate the undo token."""
+        tok = (undo_token or "").strip()
+        if not tok:
+            raise ValueError("undo_token is required")
+
+        with self._lock:
+            store = self._sync_store()
+            rec = store.get_entity("inventory_pipette_undo", tok)
+            if not rec or rec.get("tube_id") != tube_id:
+                raise KeyError(f"Undo token '{tok}' not found or expired for tube '{tube_id}'.")
+
+            tube = self._tubes.get(tube_id)
+            if not tube:
+                raise KeyError(f"Tube '{tube_id}' not found.")
+
+            prev_state = tube.to_dict()
+            tube.volume_ul = rec.get("previous_volume_ul")
+            tube.freeze_thaw_cycles = int(rec.get("previous_freeze_thaw_cycles") or 0)
+            tube.status = rec.get("previous_status") or "Active"
+            tube.updated_at = datetime.now(timezone.utc).isoformat()
+            store.put_entity("inventory_tube", tube_id, tube.to_dict())
+            store.delete_entity("inventory_pipette_undo", tok)
+
+            self._audit_service.record_event(
+                entity_type="tube",
+                entity_id=tube_id,
+                action="UNDO_PIPETTE",
+                performed_by=user_id,
+                previous_state=prev_state,
+                new_state=tube.to_dict(),
+                metadata={"undo_token": tok},
+            )
+            self._auto_save()
+            box = self._boxes.get(tube.box_id)
+            gauge = self._tube_gauge_dict(tube, box=box)
+            return {
+                "tube": tube.to_dict(),
+                "gauge": gauge,
+                "restored": True,
+                "undo_token": tok,
+            }
+
+    def export_standalone_visual_html(self, theme: str = "minimal-light") -> bytes:
+        """Render a standalone offline HTML visual inventory map from SQLite state."""
+        with self._lock:
+            self._sync_store()
+            inv = self._to_core_inventory()
+        snap = build_visual_snapshot(inv, theme=theme)
+        return render_inventory_workbench_html(snap, theme=theme).encode("utf-8")
+
     def export_box_labels_csv(self, box_id: str) -> str:
         """Export printable cryo-label CSV for all occupied tubes in a box."""
         from ...tube_usability import export_cryo_labels_csv
@@ -1995,6 +2943,17 @@ class InventoryService:
                 store.delete_entity("inventory_box", eid)
             for eid in list(self._tubes.keys()):
                 store.delete_entity("inventory_tube", eid)
+            for et in ("inventory_tube_trash", "inventory_audit_log", "inventory_defrost_map", "inventory_pipette_undo", "inventory_profile"):
+                for rec in list(store.list_entities(et)):
+                    rid = (
+                        rec.get("tube_id")
+                        or rec.get("audit_id")
+                        or rec.get("undo_token")
+                        or (f"defrost_{rec['source_unit_id']}" if "source_unit_id" in rec else None)
+                        or ("active" if et == "inventory_profile" else None)
+                    )
+                    if rid:
+                        store.delete_entity(et, str(rid))
             self._rooms.clear()
             self._units.clear()
             self._racks.clear()

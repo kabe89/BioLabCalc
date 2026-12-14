@@ -26,6 +26,8 @@ if str(src_dir) not in sys.path:
 from biolabcalc import __version__
 from biolabcalc.interactive_gel import get_interactive_html
 from biolabcalc.interactive_plasmid import get_plasmid_workbench_html
+from biolabcalc.inventory_visualizer import build_visual_snapshot, render_inventory_workbench_html
+from biolabcalc.tube_inventory import FreezerBoxSpec, TubeInventory, TubeRecord
 
 
 def _safe_write_text(path: Path, text: str) -> None:
@@ -41,6 +43,24 @@ def _safe_write_text(path: Path, text: str) -> None:
             pass
 
 
+def _build_demo_inventory_html() -> str:
+    boxes = (
+        FreezerBoxSpec(box_id="BOX-CRYO-1", box_label="T7 RNAP Enzymes", freezer_name="-80°C Cryo-Vault", box_type="9x9", storage_temp="-80C", color_tag="blue"),
+        FreezerBoxSpec(box_id="BOX-ENZ-2", box_label="Restriction Enzymes", freezer_name="-20°C Enzyme Freezer", box_type="9x9", storage_temp="-20C", color_tag="amber"),
+        FreezerBoxSpec(box_id="BOX-FRIDGE-4C", box_label="4C Stock Buffers", freezer_name="4°C Buffer Fridge", box_type="general_reagents", rows=4, cols=4, storage_temp="4C", color_tag="green"),
+        FreezerBoxSpec(box_id="BOX-RT-CARBOY", box_label="RT Carboy Shelf", freezer_name="RT Carboy Shelf", box_type="general_reagents", rows=2, cols=4, storage_temp="ambient", color_tag="slate"),
+    )
+    tubes = (
+        TubeRecord(tube_id="T-T7-1", sample_name="T7 RNA Polymerase", sample_type="Enzyme", box_id="BOX-CRYO-1", slot="A1", tube_type="0.5 mL microfuge", volume_ul=120.0, initial_volume_ul=200.0, concentration_value=50.0, concentration_unit="U/uL"),
+        TubeRecord(tube_id="T-APT-1", sample_name="RNA Aptamer Pool R5", sample_type="Aptamer (RNA)", box_id="BOX-CRYO-1", slot="A2", tube_type="1.5 mL microfuge", volume_ul=35.0, initial_volume_ul=100.0, cycle_number="R5", sequence="GGGAAACCCUUUGGG"),
+        TubeRecord(tube_id="T-PLAS-1", sample_name="pET-28a-T7RNAP", sample_type="Plasmid", box_id="BOX-ENZ-2", slot="B1", tube_type="1.5 mL microfuge", volume_ul=450.0, initial_volume_ul=500.0, concentration_value=320.0, concentration_unit="ng/uL"),
+        TubeRecord(tube_id="T-BUF-1", sample_name="10X PBS pH 7.4", sample_type="Buffer", box_id="BOX-FRIDGE-4C", slot="R1", tube_type="1 L bottle", volume_ul=750000.0, initial_volume_ul=1000000.0, concentration_value=10.0, concentration_unit="X"),
+        TubeRecord(tube_id="T-CARB-1", sample_name="1X TBE Running Buffer", sample_type="Buffer", box_id="BOX-RT-CARBOY", slot="R1", tube_type="10 L carboy", volume_ul=6500000.0, initial_volume_ul=10000000.0, concentration_value=1.0, concentration_unit="X"),
+    )
+    snap = build_visual_snapshot(TubeInventory(boxes=boxes, tubes=tubes), theme="minimal-light")
+    return render_inventory_workbench_html(snap, theme="minimal-light")
+
+
 def build_pages_demo(output_dir: Optional[Union[str, Path]] = None) -> Path:
     out_dir = Path(output_dir) if output_dir is not None else repo_root / "docs_site"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -52,6 +72,9 @@ def build_pages_demo(output_dir: Optional[Union[str, Path]] = None) -> Path:
     # 2. Generate standalone Gel Simulator
     gel_html = get_interactive_html()
     _safe_write_text(out_dir / "gel.html", gel_html)
+
+    # 3. Generate standalone Visual Cold-Chain Inventory Demo
+    _safe_write_text(out_dir / "inventory.html", _build_demo_inventory_html())
 
     # Dynamic CLI subcommand count
     cli_file = repo_root / "src" / "biolabcalc" / "cli.py"
@@ -351,6 +374,7 @@ def build_pages_demo(output_dir: Optional[Union[str, Path]] = None) -> Path:
             <div class="demo-tabs">
                 <button class="tab-btn active" onclick="switchTab('plasmid')">Interactive Plasmid Workbench</button>
                 <button class="tab-btn" onclick="switchTab('gel')">Agarose & PAGE Gel Simulator</button>
+                <button class="tab-btn" onclick="switchTab('inventory')">Visual Cold-Chain Inventory</button>
             </div>
 
             <iframe id="demoFrame" class="demo-frame" src="plasmid.html" title="BioLabCalc Interactive Demo"></iframe>
@@ -370,9 +394,12 @@ def build_pages_demo(output_dir: Optional[Union[str, Path]] = None) -> Path:
             if (demo === 'plasmid') {{
                 btns[0].classList.add('active');
                 frame.src = 'plasmid.html';
-            }} else {{
+            }} else if (demo === 'gel') {{
                 btns[1].classList.add('active');
                 frame.src = 'gel.html';
+            }} else {{
+                btns[2].classList.add('active');
+                frame.src = 'inventory.html';
             }}
         }}
     </script>
@@ -399,7 +426,7 @@ def main() -> int:
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)
             build_pages_demo(tmp_path)
-            for f_name in ["index.html", "plasmid.html", "gel.html"]:
+            for f_name in ["index.html", "plasmid.html", "gel.html", "inventory.html"]:
                 gen_file = tmp_path / f_name
                 cur_file = out_dir / f_name
                 if not cur_file.exists():

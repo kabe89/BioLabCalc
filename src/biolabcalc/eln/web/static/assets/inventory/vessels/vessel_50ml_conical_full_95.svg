@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 112" role="img" aria-label="50 mL Conical (Falcon) Tube — Full (95%)" data-vessel="vessel_50ml_conical" data-tube-types="50 mL conical" data-volume-state="full_95" data-fill-pct="95" data-nominal-ul="50000" data-dead-ul="100" data-fill-y-empty="99.0" data-fill-y-full="31.0">
+  <title>50 mL Conical (Falcon) Tube (Full (95%))</title>
+  <defs>
+    <linearGradient id="blc-vessel_50ml_conical_full_95-glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.72"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#F8FAFC" stop-opacity="0.32"/>
+      <stop offset="88%" stop-color="#CBD5E1" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_50ml_conical_full_95-amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#92400E" stop-opacity="0.92"/>
+      <stop offset="26%" stop-color="#F59E0B" stop-opacity="0.82"/>
+      <stop offset="58%" stop-color="#B45309" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#78350F" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_50ml_conical_full_95-polycap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="35%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_50ml_conical_full_95-bluecap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="35%" stop-color="#60A5FA"/>
+      <stop offset="75%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_50ml_conical_full_95-darkcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="35%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_50ml_conical_full_95-redcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="38%" stop-color="#F87171"/>
+      <stop offset="100%" stop-color="#7F1D1D"/>
+    </linearGradient>
+
+    <linearGradient id="blc-vessel_50ml_conical_full_95-liq" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0369A1"/>
+      <stop offset="35%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </linearGradient>
+    <clipPath id="blc-vessel_50ml_conical_full_95-clip">
+      <path d="M23,28 L57,28 L57,78 L43.5,99 Q40,101.5 36.5,99 L23,78 Z"/>
+    </clipPath>
+  </defs>
+  <ellipse cx="40" cy="104" rx="18" ry="3.2" fill="#0F172A" fill-opacity="0.11"/>
+  <path d="M23,28 L57,28 L57,78 L43.5,99 Q40,101.5 36.5,99 L23,78 Z" fill="url(#blc-vessel_50ml_conical_full_95-glass)" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  <g class="liquid-layer" clip-path="url(#blc-vessel_50ml_conical_full_95-clip)">
+    <rect class="liquid-body" x="8" y="34.40" width="64" height="76.60" fill="url(#blc-vessel_50ml_conical_full_95-liq)" fill-opacity="0.88"/>
+    <ellipse class="liquid-meniscus" cx="40.0" cy="34.40" rx="16.5" ry="2.8" fill="#7DD3FC" stroke="#0369A1" stroke-width="0.85"/>
+  </g>
+  <rect x="26.5" y="31" width="3.5" height="46" rx="1.7" fill="#FFFFFF" fill-opacity="0.72"/>
+  <g class="graduations" opacity="0.85">
+    <line x1="27" y1="38" x2="32" y2="38" stroke="#334155" stroke-width="0.9"/><text x="34" y="40.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">50</text>
+    <line x1="27" y1="49" x2="32" y2="49" stroke="#334155" stroke-width="0.9"/><text x="34" y="51.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">40</text>
+    <line x1="27" y1="60" x2="32" y2="60" stroke="#334155" stroke-width="0.9"/><text x="34" y="62.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">30</text>
+    <line x1="27" y1="71" x2="32" y2="71" stroke="#334155" stroke-width="0.9"/><text x="34" y="73.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">20</text>
+    <line x1="27" y1="82" x2="32" y2="82" stroke="#334155" stroke-width="0.9"/><text x="34" y="84.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">10</text>
+  </g>
+  <path d="M23,28 L57,28 L57,78 L43.5,99 Q40,101.5 36.5,99 L23,78 Z" fill="none" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  
+          <rect x="20" y="13" width="40" height="14" rx="2.8" fill="url(#blc-vessel_50ml_conical_full_95-bluecap)" stroke="#1E3A8A" stroke-width="1.4"/>
+          <line x1="25" y1="15" x2="25" y2="25" stroke="#93C5FD" stroke-width="1.2" stroke-opacity="0.75"/>
+          <line x1="32" y1="15" x2="32" y2="25" stroke="#93C5FD" stroke-width="1.2" stroke-opacity="0.75"/>
+          <line x1="40" y1="15" x2="40" y2="25" stroke="#93C5FD" stroke-width="1.2" stroke-opacity="0.75"/>
+          <line x1="48" y1="15" x2="48" y2="25" stroke="#93C5FD" stroke-width="1.2" stroke-opacity="0.75"/>
+          <line x1="55" y1="15" x2="55" y2="25" stroke="#93C5FD" stroke-width="1.2" stroke-opacity="0.75"/>
+        
+</svg>

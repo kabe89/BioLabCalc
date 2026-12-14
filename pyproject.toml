@@ -59,6 +59,10 @@ eln = [
 s3 = [
     "boto3>=1.26.0",
 ]
+viz = [
+    "matplotlib>=3.5.0",
+    "Pillow>=9.0.0",
+]
 all = [
     "openpyxl>=3.0.0",
     "matplotlib>=3.5.0",
@@ -99,4 +103,4 @@ biolabcalc = "biolabcalc.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"*" = ["*.sql", "*.js", "*.css", "*.html", "py.typed"]
+"*" = ["*.sql", "*.js", "*.css", "*.html", "*.svg", "*.json", "py.typed"]

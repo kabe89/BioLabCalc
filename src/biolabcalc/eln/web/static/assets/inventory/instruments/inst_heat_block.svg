@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Digital Dry-Bath Heat Block">
+  <title>Digital Dry-Bath Heat Block</title>
+  
+      <rect x="18" y="28" width="60" height="24" rx="2" fill="#94A3B8" stroke="#334155" stroke-width="1.6"/>
+      <circle cx="30" cy="36" r="3" fill="#1E293B"/><circle cx="42" cy="36" r="3" fill="#1E293B"/>
+      <circle cx="54" cy="36" r="3" fill="#1E293B"/><circle cx="66" cy="36" r="3" fill="#1E293B"/>
+      <path d="M12,52 L84,52 L86,82 L10,82 Z" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+      <rect x="22" y="60" width="38" height="15" rx="2.5" fill="#0F172A"/>
+      <text x="41" y="70.5" font-size="7" font-weight="700" fill="#F87171" text-anchor="middle" font-family="monospace">95.0°C</text>
+      <circle cx="71" cy="67" r="4" fill="#EF4444"/>
+    
+</svg>

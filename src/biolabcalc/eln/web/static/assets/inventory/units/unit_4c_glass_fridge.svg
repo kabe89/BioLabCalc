@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 176" role="img" aria-label="4°C Glass-Door Lab Fridge" data-unit-type="4C" data-shelf-count="4">
+  <title>4°C Glass-Door Lab Fridge</title>
+  <defs>
+    <linearGradient id="blc-unit_4c_glass_fridge-cab" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="28%" stop-color="#F8FAFC"/>
+      <stop offset="85%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_4c_glass_fridge-steel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="30%" stop-color="#E2E8F0"/>
+      <stop offset="70%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_4c_glass_fridge-glassdoor" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.65"/>
+    </linearGradient>
+</defs>
+  
+      <rect x="20" y="14" width="100" height="142" rx="8" fill="url(#blc-unit_4c_glass_fridge-cab)" stroke="#334155" stroke-width="2"/>
+      <rect x="28" y="21" width="84" height="13" rx="3" fill="#064E3B"/>
+      <text x="37" y="31" font-size="8.2" font-weight="700" fill="#6EE7B7" font-family="monospace">4.0°C FRIDGE</text>
+      <rect x="28" y="39" width="84" height="110" rx="4" fill="url(#blc-unit_4c_glass_fridge-glassdoor)" stroke="#334155" stroke-width="1.6"/>
+      <line x1="30" y1="67" x2="110" y2="67" stroke="#64748B" stroke-width="1.8"/>
+      <line x1="30" y1="95" x2="110" y2="95" stroke="#64748B" stroke-width="1.8"/>
+      <line x1="30" y1="123" x2="110" y2="123" stroke="#64748B" stroke-width="1.8"/>
+      <rect x="36" y="47" width="12" height="18" rx="2" fill="#3B82F6" stroke="#1E40AF" stroke-width="1"/>
+      <rect x="52" y="45" width="14" height="20" rx="2" fill="#10B981" stroke="#047857" stroke-width="1"/>
+      <rect x="70" y="49" width="12" height="16" rx="2" fill="#F59E0B" stroke="#B45309" stroke-width="1"/>
+      <rect x="36" y="75" width="32" height="17" rx="2" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.1"/>
+      <rect x="72" y="75" width="30" height="17" rx="2" fill="#FCE7F3" stroke="#DB2777" stroke-width="1.1"/>
+      <rect x="36" y="103" width="22" height="17" rx="2" fill="#D1FAE5" stroke="#059669" stroke-width="1.1"/>
+      <rect x="64" y="103" width="36" height="17" rx="2" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.1"/>
+      <rect x="120" y="72" width="5" height="32" rx="2.5" fill="url(#blc-unit_4c_glass_fridge-steel)" stroke="#334155" stroke-width="1.2"/>
+      <rect x="28" y="156" width="14" height="8" rx="2" fill="#334155"/><rect x="98" y="156" width="14" height="8" rx="2" fill="#334155"/>
+    
+</svg>

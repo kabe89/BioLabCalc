@@ -12,6 +12,7 @@ import binascii
 from typing import Any, Dict, List, Optional
 
 from ...services.inventory_service import (
+    VersionConflictError,
     get_inventory_service,
     normalize_volume_unit as inventory_service_normalize_vol_unit,
 )
@@ -260,11 +261,24 @@ def place_tube(payload: Dict[str, Any], current_user: Optional[UserSession] = No
 
 @router.put("/tubes/{tube_id}")
 @auth_service.require_permission(PERM_INVENTORY_PLACE)
-def update_tube(tube_id: str, payload: Dict[str, Any], current_user: Optional[UserSession] = None) -> Dict[str, Any]:
-    """Update tube metadata, custom fields, cycle number, or concentration."""
+def update_tube(tube_id: str, payload: Dict[str, Any], current_user: Optional[UserSession] = None):
+    """Update tube metadata, custom fields, cycle number, or concentration with optimistic locking."""
     user_id = current_user.username if current_user else "active_researcher"
-    tube = inventory_service.update_tube(tube_id=tube_id, updates=payload, user_id=user_id)
-    return {"status": "success", "tube": tube.to_dict()}
+    try:
+        tube = inventory_service.update_tube(tube_id=tube_id, updates=payload, user_id=user_id)
+        return {"status": "success", "tube": tube.to_dict()}
+    except VersionConflictError as exc:
+        return (
+            {
+                "status": "error",
+                "code": "version_conflict",
+                "message": str(exc),
+                "expected_version": exc.expected_version,
+                "current_version": exc.current_version,
+                "current_tube": exc.current_tube,
+            },
+            409,
+        )
 
 
 router.add_route("PATCH", "/tubes/{tube_id}", update_tube)
@@ -434,3 +448,248 @@ def import_excel_tubes(payload: Dict[str, Any], current_user: Optional[UserSessi
         registry_db_path=payload.get("registry_db_path"),
     )
     return {"status": "success", "import_stats": stats}
+
+
+@router.get("/visual-summary")
+def get_visual_inventory_summary(
+    q: str = "",
+    owner_filter: str = "all",
+    low_vol: str = "15.0",
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Return facility-wide cold-chain spatial occupancy, alerts, and search matches."""
+    summary = inventory_service.get_visual_summary(
+        query=q,
+        owner_filter=owner_filter,
+        low_volume_threshold_ul=float(low_vol),
+    )
+    return {"status": "success", "summary": summary}
+
+
+@router.get("/units/{unit_id}/layout")
+def get_unit_visual_layout(
+    unit_id: str,
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Return shelf-ordered rack/box/bottle visual gauges for a cold-chain unit."""
+    layout = inventory_service.get_unit_layout(unit_id)
+    return {"status": "success", "layout": layout}
+
+
+@router.post("/tubes/{tube_id}/quick-pipette")
+@auth_service.require_permission(PERM_INVENTORY_MOVE)
+def quick_pipette_tube(
+    tube_id: str,
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Atomically deduct pipetted volume with SQLite-persisted undo token."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.quick_pipette(
+        tube_id=tube_id,
+        volume_ul=float(payload["volume_ul"]),
+        increment_freeze_thaw=bool(payload.get("increment_freeze_thaw", True)),
+        user_id=user_id,
+        note=str(payload.get("note", "")),
+    )
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
+@router.post("/tubes/{tube_id}/undo-pipette")
+@auth_service.require_permission(PERM_INVENTORY_MOVE)
+def undo_pipette_tube(
+    tube_id: str,
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Undo a prior quick-pipette deduction using its server undo token."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.undo_pipette(
+        tube_id=tube_id,
+        undo_token=str(payload["undo_token"]),
+        user_id=user_id,
+    )
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
+@router.get("/standalone-html")
+def export_standalone_visual_html_route(
+    theme: str = "minimal-light",
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Stream an offline self-contained HTML5 cold-chain inventory workbench."""
+    raw = inventory_service.export_standalone_visual_html(theme=theme)
+    return {
+        "_binary": True,
+        "content": raw,
+        "content_type": "text/html; charset=utf-8",
+        "filename": "BioLabCalc_Visual_Inventory.html",
+    }
+
+
+@router.post("/tubes/batch")
+@auth_service.require_permission(PERM_INVENTORY_PLACE)
+def batch_upsert_tubes_route(
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """High-throughput batch upsert across 96+ wells with communal duplicate warnings."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.batch_upsert_tubes(items=payload.get("items", []), user_id=user_id)
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
+@router.post("/import/tabular")
+@auth_service.require_permission(PERM_INVENTORY_PLACE)
+def import_tabular_tubes_route(
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Import pasted TSV/CSV rows from Excel, IDT, Twist, Addgene, or Quartzy."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.import_tabular_text(
+        text=str(payload.get("text") or ""),
+        box_id=payload.get("box_id"),
+        fmt=str(payload.get("format") or "auto"),
+        user_id=user_id,
+    )
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
+@router.post("/tubes/{tube_id}/restore")
+@auth_service.require_permission(PERM_INVENTORY_MOVE)
+def restore_deleted_tube_route(
+    tube_id: str,
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Restore a soft-deleted tube within the 30-day Trash window."""
+    user_id = current_user.username if current_user else "active_researcher"
+    tube = inventory_service.restore_tube(tube_id=tube_id, user_id=user_id)
+    return {"status": "success", "tube": tube.to_dict()}
+
+
+@router.post("/boxes/{box_id}/relocate")
+@auth_service.require_permission(PERM_INVENTORY_MOVE)
+def relocate_box_route(
+    box_id: str,
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Bulk-relocate a freezer box to another rack/shelf."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.relocate_box(
+        box_id=box_id,
+        target_rack_id=str(payload["target_rack_id"]),
+        user_id=user_id,
+        reason=str(payload.get("reason") or ""),
+    )
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
+@router.post("/units/{unit_id}/defrost-transfer")
+@auth_service.require_permission(PERM_INVENTORY_MOVE)
+def defrost_transfer_unit_route(
+    unit_id: str,
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Temporarily transfer all boxes in a freezer unit to backup storage (or restore)."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.defrost_transfer_unit(
+        source_unit_id=unit_id,
+        backup_unit_id=str(payload["backup_unit_id"]),
+        mode=str(payload.get("mode") or "transfer"),
+        user_id=user_id,
+    )
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
+@router.get("/audit-log")
+def get_inventory_audit_log_route(
+    limit: str = "100",
+    tube_id: Optional[str] = None,
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Retrieve SQLite-persisted immutable inventory audit trail entries."""
+    events = inventory_service.get_inventory_audit_log(limit=int(limit), tube_id=tube_id)
+    return {"status": "success", "count": len(events), "events": events}
+
+
+@router.get("/export/csv")
+def export_safe_csv_route(
+    box_id: Optional[str] = None,
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Export formula-injection-neutralized inventory CSV."""
+    csv_text = inventory_service.export_safe_csv(box_id=box_id)
+    return {
+        "_binary": True,
+        "content": csv_text.encode("utf-8"),
+        "content_type": "text/csv; charset=utf-8",
+        "filename": "BioLabCalc_Inventory_Safe.csv",
+    }
+
+
+@router.get("/visual/analytics")
+def get_visual_analytics_route(
+    theme: str = "minimal-light",
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Return quantitative cold-chain analytics and zero-dependency SVG charts."""
+    analytics = inventory_service.get_visual_analytics(theme=theme)
+    return {"status": "success", "analytics": analytics}
+
+
+@router.get("/profiles")
+def get_lab_profiles_route(current_user: Optional[UserSession] = None) -> Dict[str, Any]:
+    """List built-in discipline presets and the active SQLite-persisted lab profile."""
+    state = inventory_service.get_profiles_state()
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(state)
+    return out
+
+
+@router.put("/profiles/active")
+@auth_service.require_permission(PERM_INVENTORY_PLACE)
+def set_active_lab_profile_route(
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Switch active multi-discipline lab profile in SQLite."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.set_active_profile(profile_id=str(payload["profile_id"]), user_id=user_id)
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out
+
+
+@router.post("/tubes/{tube_id}/deduct-from-calc")
+@auth_service.require_permission(PERM_INVENTORY_MOVE)
+def deduct_from_calc_route(
+    tube_id: str,
+    payload: Dict[str, Any],
+    current_user: Optional[UserSession] = None,
+) -> Dict[str, Any]:
+    """Check stock sufficiency for a BioLabCalc calculator run and deduct used volume."""
+    user_id = current_user.username if current_user else "active_researcher"
+    res = inventory_service.deduct_from_calculator(
+        tube_id=tube_id,
+        required_ul=float(payload["required_ul"]),
+        reagent_query=str(payload.get("reagent_query") or ""),
+        user_id=user_id,
+    )
+    out: Dict[str, Any] = {"status": "success"}
+    out.update(res)
+    return out

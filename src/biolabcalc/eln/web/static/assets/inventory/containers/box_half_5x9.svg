@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Half Cryo Box (5x9)">
+  <title>Half Cryo Box (5x9)</title>
+  
+      <rect x="12" y="24" width="72" height="48" rx="6" fill="#FFFFFF" stroke="#334155" stroke-width="2"/>
+      <rect x="12" y="24" width="72" height="12" rx="5" fill="#0284C7" stroke="#0369A1" stroke-width="1.4"/>
+      <circle cx="24" cy="48" r="4.5" fill="#3B82F6" stroke="#1E3A8A" stroke-width="0.9"/>
+      <circle cx="36" cy="48" r="4.5" fill="#3B82F6" stroke="#1E3A8A" stroke-width="0.9"/>
+      <circle cx="48" cy="48" r="4.5" fill="#0EA5E9" stroke="#0369A1" stroke-width="0.9"/>
+      <circle cx="60" cy="48" r="4.5" fill="#3B82F6" stroke="#1E3A8A" stroke-width="0.9"/>
+      <circle cx="72" cy="48" r="4.5" fill="#F59E0B" stroke="#B45309" stroke-width="0.9"/>
+      <circle cx="24" cy="60" r="4.5" fill="#3B82F6" stroke="#1E3A8A" stroke-width="0.9"/>
+      <circle cx="36" cy="60" r="4.5" fill="#10B981" stroke="#047857" stroke-width="0.9"/>
+      <circle cx="48" cy="60" r="4.5" fill="#3B82F6" stroke="#1E3A8A" stroke-width="0.9"/>
+      <circle cx="60" cy="60" r="4.5" fill="#E2E8F0" stroke="#64748B" stroke-width="0.9"/>
+      <circle cx="72" cy="60" r="4.5" fill="#E2E8F0" stroke="#64748B" stroke-width="0.9"/>
+    
+</svg>

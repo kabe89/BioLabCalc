@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="IgG Monoclonal Antibody (Fab / Fc)">
+  <title>IgG Monoclonal Antibody (Fab / Fc)</title>
+  
+      <line x1="29" y1="34" x2="29" y2="54" stroke="#1D4ED8" stroke-width="3.6" stroke-linecap="round"/>
+      <line x1="35" y1="34" x2="35" y2="54" stroke="#1D4ED8" stroke-width="3.6" stroke-linecap="round"/>
+      <line x1="29" y1="34" x2="15" y2="16" stroke="#1D4ED8" stroke-width="3.6" stroke-linecap="round"/>
+      <line x1="35" y1="34" x2="49" y2="16" stroke="#1D4ED8" stroke-width="3.6" stroke-linecap="round"/>
+      <line x1="23" y1="26" x2="12" y2="21" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round"/>
+      <line x1="41" y1="26" x2="52" y2="21" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round"/>
+      <line x1="29" y1="37" x2="35" y2="37" stroke="#F59E0B" stroke-width="1.8"/>
+      <line x1="29" y1="41" x2="35" y2="41" stroke="#F59E0B" stroke-width="1.8"/>
+    
+</svg>

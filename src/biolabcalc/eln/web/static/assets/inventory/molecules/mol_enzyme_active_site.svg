@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Enzyme Catalytic Active Site">
+  <title>Enzyme Catalytic Active Site</title>
+  
+      <path d="M14,22 Q14,12 28,12 Q50,12 52,28 L36,32 L52,38 Q50,52 28,52 Q14,52 14,42 Z" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="2.2" stroke-linejoin="round"/>
+      <polygon points="42,32 56,24 56,40" fill="#F59E0B" stroke="#B45309" stroke-width="1.6" stroke-linejoin="round"/>
+      <circle cx="31" cy="32" r="3.5" fill="#10B981"/>
+      <line x1="35" y1="32" x2="41" y2="32" stroke="#EF4444" stroke-width="1.5" stroke-dasharray="2 1.5"/>
+    
+</svg>

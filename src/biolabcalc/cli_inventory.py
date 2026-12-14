@@ -1224,6 +1224,76 @@ def _handle_tube_dilute_from_tube(args: argparse.Namespace) -> None:
     print(f"Add Diluent : {calc['diluent_volume_ul']} uL (Factor={calc['dilution_factor']}X)")
 
 
+def _handle_tube_visualize(args: argparse.Namespace) -> None:
+    import webbrowser
+    from .inventory_visualizer import (
+        build_visual_snapshot,
+        export_box_map_png,
+        export_facility_overview_png,
+        save_interactive_inventory_html,
+    )
+
+    inv_path = _resolve_inventory_path(args)
+    inv = _load_inventory(inv_path) if os.path.isfile(inv_path) else TubeInventory()
+    fmt = (getattr(args, "format", None) or "html").strip().lower()
+    theme = getattr(args, "theme", None) or "minimal-light"
+    cb_safe = bool(getattr(args, "colorblind_safe", False)) or theme == "colorblind-safe"
+    if cb_safe and theme == "minimal-light":
+        theme = "colorblind-safe"
+    out_path = getattr(args, "output", None)
+    if not out_path or out_path == "biolabcalc_inventory_map.html":
+        out_path = "biolabcalc_inventory_map.png" if fmt == "png" else "biolabcalc_inventory_map.html"
+
+    snap = build_visual_snapshot(inv, theme=theme)
+    if fmt == "png":
+        box_ref = getattr(args, "box", None)
+        try:
+            if box_ref:
+                target_box = None
+                q_low = box_ref.strip().lower()
+                for unit in snap.units:
+                    for b in unit.boxes:
+                        if b.box_id.lower() == q_low or b.box_label.lower() == q_low:
+                            target_box = b
+                            break
+                    if target_box is not None:
+                        break
+                if target_box is None:
+                    _die(f"Box '{box_ref}' not found in inventory.")
+                    return
+                saved = export_box_map_png(target_box, out_path, colorblind_safe=cb_safe)
+            else:
+                saved = export_facility_overview_png(snap, out_path, colorblind_safe=cb_safe)
+        except ImportError as exc:
+            _die(str(exc))
+            return
+    else:
+        saved = save_interactive_inventory_html(inv, out_path, theme=theme)
+
+    if getattr(args, "open_browser", False):
+        webbrowser.open(f"file://{os.path.abspath(saved)}")
+
+    if args.json:
+        _dump_json(
+            {
+                "status": "success",
+                "format": fmt,
+                "theme": theme,
+                "output_path": saved,
+                "total_units": snap.total_units,
+                "total_boxes": snap.total_boxes,
+                "total_tubes": snap.total_tubes,
+            },
+            compact=args.compact,
+        )
+        return
+    _header("Visual Cold-Chain Inventory Exported", args)
+    print(f"Format : {fmt.upper()}")
+    print(f"Theme  : {theme}")
+    print(f"Units  : {snap.total_units} | Boxes: {snap.total_boxes} | Tubes: {snap.total_tubes}")
+    print(f"Saved  : {saved}")
+
+
 def handle_tube(args: argparse.Namespace) -> None:
     """Dispatch `biolabcalc tube <subcommand>` actions."""
     sub = getattr(args, "tube_action", None)
@@ -1253,6 +1323,7 @@ def handle_tube(args: argparse.Namespace) -> None:
         "export-profile": _handle_tube_export_profile,
         "import-profile": _handle_tube_import_profile,
         "bench-card": _handle_tube_bench_card,
+        "visualize": _handle_tube_visualize,
     }
     fn = dispatch.get(sub or "")
     if fn is None:
@@ -1985,6 +2056,16 @@ def register_inventory_subparsers(
     p_dl.add_argument("--consume", action="store_true", help="Automatically deduct computed stock volume from tube")
     p_dl.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
     _add_json_flags(p_dl)
+
+    p_vis = tube_sub.add_parser("visualize", parents=[common], help="Generate offline interactive HTML or PNG visual cold-chain map")
+    p_vis.add_argument("--inventory", default=None, help="Path to JSON inventory state file")
+    p_vis.add_argument("-o", "--output", default="biolabcalc_inventory_map.html", help="Output .html or .png path")
+    p_vis.add_argument("--format", choices=["html", "png"], default="html", help="Export format (html zero-dep, png requires [viz])")
+    p_vis.add_argument("--box", default=None, help="Box ID or label (for single-box PNG map)")
+    p_vis.add_argument("--theme", choices=["minimal-light", "minimal-slate", "bench-paper", "colorblind-safe"], default="minimal-light", help="Theme preset")
+    p_vis.add_argument("--colorblind-safe", action="store_true", help="Use Okabe-Ito colorblind-safe palette")
+    p_vis.add_argument("--open", dest="open_browser", action="store_true", help="Open output in default browser")
+    _add_json_flags(p_vis)
 
     # 2. `biolabcalc registry ...`
     p_reg = subparsers.add_parser(

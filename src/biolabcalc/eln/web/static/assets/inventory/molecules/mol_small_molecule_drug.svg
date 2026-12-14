@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Small-Molecule Compound / Inhibitor">
+  <title>Small-Molecule Compound / Inhibitor</title>
+  
+      <polygon points="22,20 34,20 40,31 34,42 22,42 16,31" fill="none" stroke="#0F172A" stroke-width="2.2" stroke-linejoin="round"/>
+      <line x1="24" y1="24" x2="32" y2="24" stroke="#0F172A" stroke-width="1.6"/>
+      <line x1="36" y1="31" x2="32" y2="38" stroke="#0F172A" stroke-width="1.6"/>
+      <line x1="40" y1="31" x2="50" y2="31" stroke="#0F172A" stroke-width="2.2"/>
+      <circle cx="53" cy="31" r="4" fill="#EF4444"/><text x="53" y="33" font-size="5.5" font-weight="700" fill="#FFFFFF" text-anchor="middle" font-family="sans-serif">O</text>
+      <line x1="16" y1="31" x2="9" y2="24" stroke="#0F172A" stroke-width="2.2"/>
+      <circle cx="9" cy="22" r="4" fill="#2563EB"/><text x="9" y="24" font-size="5.5" font-weight="700" fill="#FFFFFF" text-anchor="middle" font-family="sans-serif">N</text>
+    
+</svg>

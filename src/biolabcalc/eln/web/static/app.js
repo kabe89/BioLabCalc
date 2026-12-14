@@ -12,6 +12,7 @@ import { FPLCViewer } from './fplc_viewer.js';
 import { GelCanvasViewer } from './gel_canvas.js';
 import { SpectrumViewer } from './spectrum_viewer.js';
 import { FreezerGrid } from './freezer_grid.js';
+import { FreezerVisualizer } from './freezer_visualizer.js';
 import { TimerWidget } from './timer_widget.js';
 import { OCRCorrector } from './ocr_corrector.js';
 
@@ -52,6 +53,7 @@ export class AppController {
     this.gelViewer = null;
     this.spectrumViewer = null;
     this.freezerGrid = null;
+    this.freezerVisualizer = null;
     this.timerWidget = null;
     this.ocrCorrector = null;
 
@@ -232,6 +234,7 @@ export class AppController {
     if (this.gelViewer && typeof this.gelViewer.loadDemoData === 'function') this.gelViewer.loadDemoData();
     if (this.spectrumViewer && typeof this.spectrumViewer.loadDemoData === 'function') this.spectrumViewer.loadDemoData();
     if (this.freezerGrid && typeof this.freezerGrid.loadDemoData === 'function') this.freezerGrid.loadDemoData();
+    if (this.freezerVisualizer && typeof this.freezerVisualizer.loadDemoData === 'function') this.freezerVisualizer.loadDemoData();
     if (this.ocrCorrector) this._loadDefaultOcrSample();
     this.showToast('Loaded 5-Day T7 RNA Polymerase Demo Campaign.');
     console.info('[BioLabCalc ELN] Loaded pre-built demo campaign data.');
@@ -1012,6 +1015,7 @@ export class AppController {
 
     if (tabName === 'freezer' && !this.freezerGrid) {
       const gridContainer = document.getElementById('freezer-grid-container');
+      const vizContainer = document.getElementById('freezer-visualizer-root');
       const drawerEl = document.getElementById('tube-lineage-drawer');
       if (gridContainer) {
         this.freezerGrid = new FreezerGrid(gridContainer, {
@@ -1023,6 +1027,21 @@ export class AppController {
         this._bindFreezerButtons();
         if (!this.demoLoaded) {
           this.freezerGrid.hydrateFromBackend().catch(() => {});
+        }
+      }
+      if (vizContainer && !this.freezerVisualizer) {
+        this.freezerVisualizer = new FreezerVisualizer(vizContainer, {
+          apiClient: this.apiClient,
+          freezerGrid: this.freezerGrid,
+          loadDemo: this.demoLoaded,
+          onBoxSelected: (boxId) => {
+            if (this.freezerGrid && typeof this.freezerGrid.hydrateFromBackend === 'function') {
+              this.freezerGrid.hydrateFromBackend(boxId).catch(() => {});
+            }
+          }
+        });
+        if (!this.demoLoaded) {
+          this.freezerVisualizer.hydrateFromBackend().catch(() => {});
         }
       }
     }

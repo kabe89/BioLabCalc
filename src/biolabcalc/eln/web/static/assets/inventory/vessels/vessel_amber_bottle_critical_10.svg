@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 112" role="img" aria-label="Light-Sensitive Amber Glass Bottle — Critical (10%)" data-vessel="vessel_amber_bottle" data-tube-types="100 mL amber bottle,250 mL amber bottle" data-volume-state="critical_10" data-fill-pct="10" data-nominal-ul="100000" data-dead-ul="200" data-fill-y-empty="94.0" data-fill-y-full="44.0">
+  <title>Light-Sensitive Amber Glass Bottle (Critical (10%))</title>
+  <defs>
+    <linearGradient id="blc-vessel_amber_bottle_critical_10-glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.72"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="55%" stop-color="#F8FAFC" stop-opacity="0.32"/>
+      <stop offset="88%" stop-color="#CBD5E1" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_amber_bottle_critical_10-amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#92400E" stop-opacity="0.92"/>
+      <stop offset="26%" stop-color="#F59E0B" stop-opacity="0.82"/>
+      <stop offset="58%" stop-color="#B45309" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#78350F" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_amber_bottle_critical_10-polycap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="35%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_amber_bottle_critical_10-bluecap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="35%" stop-color="#60A5FA"/>
+      <stop offset="75%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_amber_bottle_critical_10-darkcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="35%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="blc-vessel_amber_bottle_critical_10-redcap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="38%" stop-color="#F87171"/>
+      <stop offset="100%" stop-color="#7F1D1D"/>
+    </linearGradient>
+
+    <linearGradient id="blc-vessel_amber_bottle_critical_10-liq" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="35%" stop-color="#EF4444"/>
+      <stop offset="100%" stop-color="#B91C1C"/>
+    </linearGradient>
+    <clipPath id="blc-vessel_amber_bottle_critical_10-clip">
+      <path d="M32,31 L48,31 L48,37 Q58,41 58,49 L58,92 Q58,96 54,96 L26,96 Q22,96 22,92 L22,49 Q22,41 32,37 Z"/>
+    </clipPath>
+  </defs>
+  <ellipse cx="40" cy="104" rx="18" ry="3.2" fill="#0F172A" fill-opacity="0.11"/>
+  <path d="M32,31 L48,31 L48,37 Q58,41 58,49 L58,92 Q58,96 54,96 L26,96 Q22,96 22,92 L22,49 Q22,41 32,37 Z" fill="url(#blc-vessel_amber_bottle_critical_10-amber)" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  <g class="liquid-layer" clip-path="url(#blc-vessel_amber_bottle_critical_10-clip)">
+    <rect class="liquid-body" x="8" y="89.00" width="64" height="17.00" fill="url(#blc-vessel_amber_bottle_critical_10-liq)" fill-opacity="0.88"/>
+    <ellipse class="liquid-meniscus" cx="40.0" cy="89.00" rx="18.0" ry="2.8" fill="#FCA5A5" stroke="#B91C1C" stroke-width="0.85"/>
+  </g>
+  <rect x="26" y="48" width="3.8" height="42" rx="1.9" fill="#FEF3C7" fill-opacity="0.45"/>
+  <g class="graduations" opacity="0.85">
+    <line x1="27" y1="54" x2="32" y2="54" stroke="#334155" stroke-width="0.9"/><text x="34" y="56.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">100</text>
+    <line x1="27" y1="70" x2="32" y2="70" stroke="#334155" stroke-width="0.9"/><text x="34" y="72.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">50</text>
+    <line x1="27" y1="85" x2="32" y2="85" stroke="#334155" stroke-width="0.9"/><text x="34" y="87.2" font-size="5.3" font-weight="600" fill="#334155" font-family="ui-sans-serif,system-ui,sans-serif">25</text>
+  </g>
+  <path d="M32,31 L48,31 L48,37 Q58,41 58,49 L58,92 Q58,96 54,96 L26,96 Q22,96 22,92 L22,49 Q22,41 32,37 Z" fill="none" stroke="#334155" stroke-width="1.45" stroke-linejoin="round"/>
+  
+          <rect x="29" y="16" width="22" height="14" rx="2.5" fill="url(#blc-vessel_amber_bottle_critical_10-darkcap)" stroke="#0F172A" stroke-width="1.4"/>
+          <line x1="34" y1="18" x2="34" y2="28" stroke="#94A3B8" stroke-width="1"/>
+          <line x1="40" y1="18" x2="40" y2="28" stroke="#94A3B8" stroke-width="1"/>
+          <line x1="46" y1="18" x2="46" y2="28" stroke="#94A3B8" stroke-width="1"/>
+        
+</svg>

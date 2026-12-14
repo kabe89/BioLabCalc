@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="ÄKTA FPLC Chromatography System">
+  <title>ÄKTA FPLC Chromatography System</title>
+  
+      <rect x="10" y="12" width="76" height="74" rx="6" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+      <rect x="17" y="18" width="12" height="58" rx="4" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.6"/>
+      <rect x="19" y="22" width="8" height="50" rx="2" fill="#BAE6FD"/>
+      <line x1="23" y1="14" x2="23" y2="18" stroke="#DC2626" stroke-width="2"/>
+      <line x1="23" y1="76" x2="23" y2="82" stroke="#2563EB" stroke-width="2"/>
+      <rect x="35" y="18" width="44" height="28" rx="3" fill="#0F172A"/>
+      <path d="M39,42 Q47,42 52,24 Q57,42 63,34 Q68,42 75,42" fill="none" stroke="#34D399" stroke-width="1.8"/>
+      <circle cx="44" cy="58" r="6" fill="#CBD5E1" stroke="#334155" stroke-width="1.4"/>
+      <circle cx="62" cy="58" r="6" fill="#CBD5E1" stroke="#334155" stroke-width="1.4"/>
+      <rect x="36" y="70" width="42" height="10" rx="2" fill="#E2E8F0" stroke="#475569" stroke-width="1.2"/>
+      <circle cx="43" cy="75" r="2" fill="#2563EB"/><circle cx="51" cy="75" r="2" fill="#2563EB"/>
+      <circle cx="59" cy="75" r="2" fill="#2563EB"/><circle cx="67" cy="75" r="2" fill="#2563EB"/>
+    
+</svg>

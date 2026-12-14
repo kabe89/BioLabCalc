@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="NanoDrop Microvolume UV-Vis Spectrophotometer">
+  <title>NanoDrop Microvolume UV-Vis Spectrophotometer</title>
+  
+      <path d="M12,62 L84,62 L86,82 Q86,86 80,86 L16,86 Q10,86 10,82 Z" fill="#1E293B" stroke="#0F172A" stroke-width="1.8"/>
+      <rect x="52" y="20" width="22" height="42" rx="3" fill="#334155" stroke="#0F172A" stroke-width="1.6"/>
+      <path d="M52,24 L26,24 Q20,24 20,31 L20,48 L30,48 L30,33 L52,33 Z" fill="#CBD5E1" stroke="#334155" stroke-width="1.5"/>
+      <rect x="21" y="54" width="12" height="8" rx="1.5" fill="#94A3B8" stroke="#334155" stroke-width="1.2"/>
+      <ellipse cx="27" cy="52" rx="3.2" ry="2.2" fill="#38BDF8"/>
+      <rect x="20" y="67" width="40" height="14" rx="2" fill="#0F172A"/>
+      <path d="M23,78 Q30,78 35,69 Q40,78 57,78" fill="none" stroke="#4ADE80" stroke-width="1.6"/>
+    
+</svg>

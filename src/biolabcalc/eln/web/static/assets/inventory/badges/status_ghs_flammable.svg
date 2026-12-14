@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="GHS Flammable Hazard">
+  <title>GHS Flammable Hazard</title>
+  <polygon points="16,3 29,16 16,29 3,16" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.4" stroke-linejoin="round"/><path d="M16,9 Q21,15 19,21 Q16,24 13,21 Q11,16 16,9 Z" fill="#1E293B"/><path d="M16,15 Q18,18 16,21 Q14,18 16,15 Z" fill="#F97316"/>
+</svg>

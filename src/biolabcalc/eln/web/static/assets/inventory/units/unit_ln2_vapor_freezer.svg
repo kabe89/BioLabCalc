@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 176" role="img" aria-label="-190°C Vapor-Phase Biobank Tank" data-unit-type="LN2" data-shelf-count="8">
+  <title>-190°C Vapor-Phase Biobank Tank</title>
+  <defs>
+    <linearGradient id="blc-unit_ln2_vapor_freezer-cab" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="28%" stop-color="#F8FAFC"/>
+      <stop offset="85%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_ln2_vapor_freezer-steel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="30%" stop-color="#E2E8F0"/>
+      <stop offset="70%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="blc-unit_ln2_vapor_freezer-glassdoor" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.65"/>
+    </linearGradient>
+</defs>
+  
+      <ellipse cx="62" cy="40" rx="44" ry="12" fill="url(#blc-unit_ln2_vapor_freezer-steel)" stroke="#334155" stroke-width="2"/>
+      <path d="M18,40 L18,142 A44,12 0 0,0 106,142 L106,40 Z" fill="url(#blc-unit_ln2_vapor_freezer-steel)" stroke="#334155" stroke-width="2"/>
+      <ellipse cx="62" cy="40" rx="32" ry="7.5" fill="#475569" stroke="#1E293B" stroke-width="1.4"/>
+      <rect x="52" y="28" width="20" height="8" rx="2" fill="#1E293B"/>
+      <rect x="106" y="34" width="24" height="58" rx="4" fill="#1E293B" stroke="#334155" stroke-width="1.5"/>
+      <rect x="109" y="40" width="18" height="16" rx="2" fill="#0F172A"/>
+      <text x="118" y="50" font-size="6.2" font-weight="700" fill="#A5B4FC" text-anchor="middle" font-family="monospace">-190°</text>
+      <circle cx="118" cy="68" r="5" fill="#F8FAFC" stroke="#4F46E5" stroke-width="1.3"/>
+      <line x1="118" y1="68" x2="121" y2="65" stroke="#EF4444" stroke-width="1.3"/>
+      <rect x="30" y="64" width="64" height="62" rx="4" fill="#1E1B4B" fill-opacity="0.16" stroke="#4F46E5" stroke-width="1.2" stroke-dasharray="3 2"/>
+      <rect x="36" y="70" width="12" height="50" rx="1.5" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1"/>
+      <rect x="54" y="70" width="12" height="50" rx="1.5" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1"/>
+      <rect x="72" y="70" width="12" height="50" rx="1.5" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1"/>
+      <circle cx="32" cy="158" r="4.5" fill="#1E293B"/><circle cx="92" cy="158" r="4.5" fill="#1E293B"/>
+    
+</svg>

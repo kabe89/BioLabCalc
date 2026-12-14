@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Orbital Shaking Incubator">
+  <title>Orbital Shaking Incubator</title>
+  
+      <rect x="12" y="16" width="72" height="66" rx="7" fill="#F8FAFC" stroke="#334155" stroke-width="2"/>
+      <rect x="20" y="24" width="56" height="36" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+      <polygon points="34,32 42,54 26,54" fill="#FDE68A" stroke="#92400E" stroke-width="1.4"/>
+      <polygon points="58,32 66,54 50,54" fill="#FDE68A" stroke="#92400E" stroke-width="1.4"/>
+      <rect x="20" y="66" width="38" height="10" rx="2" fill="#0F172A"/>
+      <text x="39" y="73.5" font-size="6.2" font-weight="700" fill="#FBBF24" text-anchor="middle" font-family="monospace">37°C 220</text>
+      <circle cx="69" cy="71" r="4" fill="#22C55E"/>
+    
+</svg>
