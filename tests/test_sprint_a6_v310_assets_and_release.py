@@ -158,9 +158,21 @@ console.log('JS_V310_OK');
         self.assertIn("JS_V310_OK", res.stdout)
 
     def test_printables_excel_12_tabs_and_html_media_print(self) -> None:
-        import openpyxl
-
         with tempfile.TemporaryDirectory() as tmp:
+            box = FreezerBoxSpec(box_id="B1", box_label="Desiccator Box", freezer_name="Dry Cabinet", storage_temp="desiccator")
+            t = TubeRecord(tube_id="T1", sample_name="Sample", tube_type="SPR sensor chip", box_id="B1", slot="A1", volume_ul=100.0)
+            snap = build_visual_snapshot(TubeInventory(boxes=(box,), tubes=(t,)))
+            self.assertEqual(snap.units[0].unit_asset, "desiccator_cabinet.svg")
+            html_out = render_inventory_workbench_html(snap)
+            self.assertIn("@media print", html_out)
+            self.assertIn("window.print()", html_out)
+            self.assertIn("Desiccator Dry Storage Cabinet", html_out)
+
+            try:
+                import openpyxl
+            except ImportError:
+                self.skipTest("openpyxl not installed; pure-Python HTML media print verified")
+
             nb_path = os.path.join(tmp, "notebook_12tabs.xlsx")
             generate_lab_notebook_template(nb_path)
             wb = openpyxl.load_workbook(nb_path)
@@ -186,15 +198,6 @@ console.log('JS_V310_OK');
                 self.assertTrue(wb2.active.sheet_properties.pageSetUpPr.fitToPage)
             finally:
                 wb2.close()
-
-            box = FreezerBoxSpec(box_id="B1", box_label="Desiccator Box", freezer_name="Dry Cabinet", storage_temp="desiccator")
-            t = TubeRecord(tube_id="T1", sample_name="Sample", tube_type="SPR sensor chip", box_id="B1", slot="A1", volume_ul=100.0)
-            snap = build_visual_snapshot(TubeInventory(boxes=(box,), tubes=(t,)))
-            self.assertEqual(snap.units[0].unit_asset, "desiccator_cabinet.svg")
-            html_out = render_inventory_workbench_html(snap)
-            self.assertIn("@media print", html_out)
-            self.assertIn("window.print()", html_out)
-            self.assertIn("Desiccator Dry Storage Cabinet", html_out)
 
 
 if __name__ == "__main__":
